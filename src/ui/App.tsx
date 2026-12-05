@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Box, Text, useApp, useStdout, useStdin } from "ink"
+import { Box, Text, useApp, useStdout, useStdin, useWindowSize } from "ink"
 import { listModels } from "../registry/index.js"
 import { supervisor } from "../supervisor/index.js"
 import { Banner } from "./Banner.js"
@@ -57,18 +57,8 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
     setMessage(msg)
     setModels(listModels())
   })
-  const [dims, setDims] = useState({
-    cols: stdout?.columns ?? 100,
-    rows: stdout?.rows ?? 30
-  })
-
-  useEffect(() => {
-    if (!stdout) return
-    const onResize = (): void =>
-      setDims({ cols: stdout.columns, rows: stdout.rows })
-    stdout.on("resize", onResize)
-    return () => { stdout.off("resize", onResize) }
-  }, [stdout])
+  const { columns, rows } = useWindowSize()
+  const dims = useMemo(() => ({ cols: columns, rows }), [columns, rows])
 
   // Auto-dismiss the status message after a short delay so it doesn't
   // linger past its relevance. Setting a new message resets the timer

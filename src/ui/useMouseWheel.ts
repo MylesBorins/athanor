@@ -10,8 +10,8 @@ interface UseMouseWheelOpts {
   mode: string
   filteredLength: number
   dims: Dims
-  stdin: NodeJS.ReadStream | undefined
-  stdout: NodeJS.WriteStream | undefined
+  stdin: NodeJS.ReadableStream | undefined
+  stdout: NodeJS.WritableStream | undefined
   setRawMode: ((value: boolean) => void) | undefined
   isRawModeSupported: boolean
   setLogScroll: Dispatch<SetStateAction<number>>

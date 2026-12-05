@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
-import { Box, Text, useInput, useStdin, useStdout } from "ink"
+import { Box, Text, useInput, useStdin, useStdout, useWindowSize } from "ink"
 
 function truncEnd(s: string, max: number): string {
   if (s.length <= max) return s
@@ -33,6 +33,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 }) => {
   const { stdin, setRawMode, isRawModeSupported } = useStdin()
   const { stdout } = useStdout()
+  const { columns, rows } = useWindowSize()
   const [selectedButton, setSelectedButton] = useState<"confirm" | "cancel">("cancel")
   const confirmSpanRef = useRef<ButtonSpan>({ start: 0, end: 0 })
   const cancelSpanRef = useRef<ButtonSpan>({ start: 0, end: 0 })
@@ -127,10 +128,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     end: buttonsStart + confirmText.length + gutter + cancelText.length
   }
   widthRef.current = width
-  if (stdout) {
-    leftPadRef.current = Math.max(0, Math.floor((stdout.columns - width) / 2))
-    topPadRef.current = Math.max(0, Math.floor((stdout.rows - 10) / 2))
-  }
+  leftPadRef.current = Math.max(0, Math.floor((columns - width) / 2))
+  topPadRef.current = Math.max(0, Math.floor((rows - 10) / 2))
 
   return (
     <Box

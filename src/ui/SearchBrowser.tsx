@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { Box, Text, useApp, useInput, useStdin, useStdout } from "ink"
+import { Box, Text, useApp, useInput, useStdin, useStdout, useWindowSize } from "ink"
 import type { ModelEntry } from "../types/index.js"
 import {
   enrichSelectionHint,
@@ -311,16 +311,8 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
     if (!models) return new Set<string>()
     return new Set(models.map(m => m.id))
   }, [models])
-  const [dims, setDims] = useState({
-    cols: stdout?.columns ?? 100,
-    rows: stdout?.rows ?? 30
-  })
-  useEffect(() => {
-    if (!stdout) return
-    const onResize = (): void => setDims({ cols: stdout.columns, rows: stdout.rows })
-    stdout.on("resize", onResize)
-    return () => { stdout.off("resize", onResize) }
-  }, [stdout])
+  const { columns, rows } = useWindowSize()
+  const dims = useMemo(() => ({ cols: columns, rows }), [columns, rows])
 
   const [query, setQuery]     = useState(initialQuery ?? "")
   const [filter, setFilter]   = useState<SearchFilter>(initialFilter ?? "any")
