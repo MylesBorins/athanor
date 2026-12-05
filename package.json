@@ -39,12 +39,12 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "ink": "^7.0.0",
-    "react": "^19.2.5"
+    "ink": "^8.0.0",
+    "react": "^19.3.0"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",
-    "@types/react": "^19.2.14",
+    "@types/react": "^19.3.0",
     "@vitest/coverage-v8": "^5.0.0",
     "@vitest/ui": "^5.0.0",
     "oxlint": "^1.82.0",
