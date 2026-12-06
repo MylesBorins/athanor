@@ -130,18 +130,22 @@ export function detectMlxMetadata(snapshotDir: string, fallbackName?: string): P
   try {
     const raw = fs.readFileSync(path.join(snapshotDir, "config.json"), "utf8")
     const cfg = JSON.parse(raw) as Record<string, unknown>
-    const modelType = typeof cfg.model_type === "string" ? cfg.model_type : undefined
-    const maxPos = typeof cfg.max_position_embeddings === "number" ? cfg.max_position_embeddings : undefined
-    const numExperts = typeof cfg.num_local_experts === "number"
-      ? cfg.num_local_experts
-      : (typeof cfg.num_experts === "number" ? cfg.num_experts : undefined)
-    const numExpertsPerTok = typeof cfg.num_experts_per_tok === "number" ? cfg.num_experts_per_tok : undefined
-    const numHeads = typeof cfg.num_attention_heads === "number" ? cfg.num_attention_heads : undefined
-    const numKvHeads = typeof cfg.num_key_value_heads === "number"
-      ? cfg.num_key_value_heads
-      : (numHeads !== undefined ? numHeads : undefined)
+    const textCfg = isRecord(cfg.text_config) ? cfg.text_config : undefined
+    const readNum = (key: string): number | undefined => {
+      if (typeof cfg[key] === "number") return cfg[key] as number
+      if (textCfg && typeof textCfg[key] === "number") return textCfg[key] as number
+      return undefined
+    }
+    const modelType = typeof cfg.model_type === "string"
+      ? cfg.model_type
+      : (textCfg && typeof textCfg.model_type === "string" ? textCfg.model_type : undefined)
+    const maxPos = readNum("max_position_embeddings")
+    const numExperts = readNum("num_local_experts") ?? readNum("num_experts")
+    const numExpertsPerTok = readNum("num_experts_per_tok")
+    const numHeads = readNum("num_attention_heads")
+    const numKvHeads = readNum("num_key_value_heads") ?? (numHeads !== undefined ? numHeads : undefined)
     const gqaRatio = numHeads && numKvHeads && numHeads > 0 ? numKvHeads / numHeads : undefined
-    const paramCount = typeof cfg.num_parameters === "number" ? cfg.num_parameters : undefined
+    const paramCount = readNum("num_parameters")
 
     let quantization: string | undefined
     try {
@@ -151,6 +155,14 @@ export function detectMlxMetadata(snapshotDir: string, fallbackName?: string): P
         quantization = `${qcfg.bits}-bit`
       }
     } catch { /* optional */ }
+    if (!quantization) {
+      const inlineQ = isRecord(cfg.quantization)
+        ? cfg.quantization
+        : (isRecord(cfg.quantization_config) ? cfg.quantization_config : undefined)
+      if (inlineQ && typeof inlineQ.bits === "number") {
+        quantization = `${inlineQ.bits}-bit`
+      }
+    }
     return {
       architectureFamily: detectArchitectureFamily(modelType, fallbackName ?? path.basename(snapshotDir)),
       trainedContextLength: maxPos,
@@ -166,6 +178,81 @@ export function detectMlxMetadata(snapshotDir: string, fallbackName?: string): P
   } catch {
     return { metadataSource: "file_size_only" }
   }
+}
+
+export interface ParsedGgufShard {
+  prefix: string
+  index: number
+  total: number
+}
+
+export function parseGgufShard(filePathOrName: string): ParsedGgufShard | null {
+  const match = filePathOrName.match(/^(.+)-(\d{5})-of-(\d{5})\.gguf$/i)
+  if (!match) return null
+  const index = Number(match[2])
+  const total = Number(match[3])
+  if (!Number.isInteger(index) || !Number.isInteger(total) || index < 1 || total < 1 || index > total) {
+    return null
+  }
+  return { prefix: match[1]!, index, total }
+}
+
+export function isMmprojGguf(filePathOrName: string): boolean {
+  const base = path.basename(filePathOrName)
+  return base.toLowerCase().endsWith(".gguf") && /^mmproj[-_.]/i.test(base)
+}
+
+export function isMtpSidecarGguf(filePathOrName: string): boolean {
+  const base = path.basename(filePathOrName)
+  return base.toLowerCase().endsWith(".gguf") && /^mtp[-_.]/i.test(base)
+}
+
+export function pickBestMmproj(files: string[]): string | undefined {
+  const mmprojs = files.filter(isMmprojGguf)
+  if (mmprojs.length === 0) return undefined
+  const rank = (name: string): number => {
+    const upper = path.basename(name).toUpperCase()
+    if (upper.includes("BF16")) return 300
+    if (upper.includes("F16")) return 200
+    if (upper.includes("F32")) return 150
+    return 100
+  }
+  return [...mmprojs].sort((a, b) => {
+    const r = rank(b) - rank(a)
+    return r !== 0 ? r : a.localeCompare(b)
+  })[0]
+}
+
+export function detectGgufEngram(filePath: string): boolean {
+  let fd: number | null = null
+  try {
+    fd = fs.openSync(filePath, "r")
+    const smallBuffer = Buffer.alloc(64 * 1024)
+    const read1 = fs.readSync(fd, smallBuffer, 0, smallBuffer.length, 0)
+    const smallStr = smallBuffer.toString("binary", 0, read1)
+    if (
+      smallStr.includes("per_layer_token_embd") ||
+      smallStr.includes("qwen4_moe") ||
+      smallStr.includes("qwen4moe") ||
+      smallStr.includes("qwen4exp")
+    ) {
+      return true
+    }
+
+    const largeBuffer = Buffer.alloc(8 * 1024 * 1024)
+    const read2 = fs.readSync(fd, largeBuffer, 0, largeBuffer.length, 0)
+    const largeStr = largeBuffer.toString("binary", 0, read2)
+    if (largeStr.includes("per_layer_token_embd")) {
+      return true
+    }
+  } catch {
+    // ignore
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd) } catch {}
+    }
+  }
+  return false
 }
 
 export function detectGgufMtp(filePath: string): boolean {
@@ -261,11 +348,12 @@ export function detectReasoningEffort(filePath: string, fallbackName?: string): 
     }
   }
 
-  // 2. Check if a tokenizer_config.json exists in directory
+  // 2. Check tokenizer_config.json and standalone chat_template.jinja in directory
   try {
-    const configPath = fs.statSync(filePath).isDirectory()
-      ? path.join(filePath, "tokenizer_config.json")
-      : path.join(path.dirname(filePath), "tokenizer_config.json")
+    const dir = fs.statSync(filePath).isDirectory()
+      ? filePath
+      : path.dirname(filePath)
+    const configPath = path.join(dir, "tokenizer_config.json")
     if (fs.existsSync(configPath)) {
       const data = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>
       const chatTemplate = typeof data.chat_template === "string" ? data.chat_template : ""
@@ -274,17 +362,32 @@ export function detectReasoningEffort(filePath: string, fallbackName?: string): 
         if (fromTemplate) return fromTemplate
       }
     }
+    const jinjaPath = path.join(dir, "chat_template.jinja")
+    if (fs.existsSync(jinjaPath)) {
+      const jinjaTemplate = fs.readFileSync(jinjaPath, "utf8")
+      if (jinjaTemplate.includes("reasoning_effort")) {
+        const fromTemplate = extractReasoningEffortFromTemplate(jinjaTemplate)
+        if (fromTemplate) return fromTemplate
+      }
+    }
   } catch {
     // ignore
   }
 
-  // 3. Fallback: Known model pattern check (e.g. Qwen3.8)
+  // 3. Fallback: Known model pattern check (Qwen3.8, Qwen4)
   const nameToCheck = `${filePath} ${fallbackName ?? ""}`.toLowerCase()
   if (/qwen[-_]?3\.?8/i.test(nameToCheck)) {
     return {
       enum: ["xhigh", "medium", "low"],
       templateDefault: "xhigh",
       athanorDefault: "medium"
+    }
+  }
+  if (/qwen[-_]?4(?:[^0-9]|$)/i.test(nameToCheck)) {
+    return {
+      enum: ["xhigh", "high", "low", "off"],
+      templateDefault: "high",
+      athanorDefault: "high"
     }
   }
 
@@ -446,17 +549,34 @@ export function detectGgufMetadata(filePath: string, fallbackName?: string): Pic
 > {
   const name = path.basename(filePath, ".gguf")
   const upper = name.toUpperCase()
-  const known = ["Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "Q4_0", "Q3_K_M", "Q2_K"]
+  const known = [
+    "UD-Q8_K_XL", "UD-Q8_0", "UD-Q6_K_XL", "UD-Q6_K", "UD-Q5_K_XL", "UD-Q5_K_M",
+    "UD-Q4_K_XL", "UD-Q4_K_M", "UD-Q4_K_S", "UD-Q3_K_XL", "UD-Q2_K_XL",
+    "UD-IQ4_XS", "UD-IQ4_NL", "UD-IQ3_XXS", "UD-IQ2_XXS", "UD-IQ2_XS",
+    "UD-IQ1_M", "UD-IQ1_S",
+    "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S",
+    "Q4_K_XL", "Q4_K_M", "Q4_K_S", "Q4_0",
+    "IQ4_NL", "IQ4_XS",
+    "Q3_K_XL", "Q3_K_M", "Q3_K_S", "IQ3_M", "IQ3_XS", "IQ3_XXS",
+    "Q2_K_XL", "Q2_K", "IQ2_XXS", "IQ2_XS", "IQ1_M", "IQ1_S",
+    "BF16", "F16"
+  ]
   const quantization = known.find(q => upper.includes(q))
+  const header = parseGgufHeader(filePath)
   const capabilities: ModelCapability[] = []
   if (detectGgufMtp(filePath)) {
     capabilities.push("mtp")
+  }
+  if (
+    detectGgufEngram(filePath) ||
+    (header.architecture !== undefined && /qwen4/i.test(header.architecture))
+  ) {
+    capabilities.push("engram")
   }
   const reasoningEffort = detectReasoningEffort(filePath, fallbackName ?? name)
   if (reasoningEffort) {
     capabilities.push("reasoning_effort")
   }
-  const header = parseGgufHeader(filePath)
 
   return {
     architectureFamily: detectArchitectureFamily(header.architecture, fallbackName ?? name),
@@ -552,6 +672,86 @@ function scanMlxModels(baseDir: string): Model[] {
   return models
 }
 
+function safeFileSize(filePath: string): number {
+  try {
+    return fs.statSync(filePath).size
+  } catch {
+    return 0
+  }
+}
+
+interface GroupedGgufEntry {
+  primaryFile: string
+  primaryPath: string
+  shardPaths: string[]
+  sizeBytes: number
+  mmprojPath?: string
+}
+
+function groupDirectoryGgufs(dir: string, fileNames: string[], fallbackMmprojPath?: string): GroupedGgufEntry[] {
+  const ggufs = fileNames.filter(f => f.toLowerCase().endsWith(".gguf"))
+  const bestMmprojName = pickBestMmproj(ggufs)
+  const mmprojPath = bestMmprojName ? path.join(dir, bestMmprojName) : fallbackMmprojPath
+
+  const shardGroups = new Map<string, Array<{ file: string; index: number }>>()
+  const standalone: string[] = []
+
+  for (const file of ggufs) {
+    if (isMmprojGguf(file) || isMtpSidecarGguf(file)) continue
+    const shard = parseGgufShard(file)
+    if (shard) {
+      const list = shardGroups.get(shard.prefix) ?? []
+      list.push({ file, index: shard.index })
+      shardGroups.set(shard.prefix, list)
+    } else {
+      standalone.push(file)
+    }
+  }
+
+  const out: GroupedGgufEntry[] = []
+
+  for (const file of standalone) {
+    const fullPath = path.join(dir, file)
+    out.push({
+      primaryFile: file,
+      primaryPath: fullPath,
+      shardPaths: [fullPath],
+      sizeBytes: safeFileSize(fullPath),
+      mmprojPath
+    })
+  }
+
+  for (const shards of shardGroups.values()) {
+    shards.sort((a, b) => a.index - b.index)
+    const primary = shards.find(s => s.index === 1)
+    if (!primary) continue
+    const shardPaths = shards.map(s => path.join(dir, s.file))
+    const sizeBytes = shardPaths.reduce((sum, p) => sum + safeFileSize(p), 0)
+    out.push({
+      primaryFile: primary.file,
+      primaryPath: path.join(dir, primary.file),
+      shardPaths,
+      sizeBytes,
+      mmprojPath
+    })
+  }
+
+  return out
+}
+
+function detectGroupedGgufMetadata(group: GroupedGgufEntry, fallbackName: string) {
+  const meta = detectGgufMetadata(group.primaryPath, fallbackName)
+  if (!meta.capabilities?.includes("engram") && group.shardPaths.length > 1) {
+    for (const extraShard of group.shardPaths.slice(1)) {
+      if (detectGgufEngram(extraShard)) {
+        meta.capabilities = [...(meta.capabilities ?? []), "engram"]
+        break
+      }
+    }
+  }
+  return meta
+}
+
 function scanGgufModels(baseDir: string): Model[] {
   const models: Model[] = []
 
@@ -559,28 +759,43 @@ function scanGgufModels(baseDir: string): Model[] {
     return models
   }
 
-  function scanDir(dir: string): void {
+  function scanDir(dir: string, inheritedMmproj?: string): void {
     try {
       const entries = fs.readdirSync(dir, { withFileTypes: true })
-      
+      const fileNames: string[] = []
+      const subdirs: string[] = []
+
       for (const entry of entries) {
         const fullPath = path.join(dir, entry.name)
-        
         if (entry.isDirectory()) {
-          scanDir(fullPath)
-        } else if (entry.name.endsWith(".gguf")) {
-          const stats = fs.statSync(fullPath)
-          const name = path.basename(entry.name, ".gguf")
-          models.push({
-            id: fullPath,
-            name,
-            path: fullPath,
-            runtime: "llama.cpp",
-            source: { type: "local" },
-            sizeBytes: stats.size,
-            ...detectGgufMetadata(fullPath, name)
-          })
+          subdirs.push(fullPath)
+        } else {
+          fileNames.push(entry.name)
         }
+      }
+
+      // Repo-root mmproj (e.g. unsloth--Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf)
+      // applies to quant subdirectories like UD-Q4_K_XL/*-00001-of-00002.gguf,
+      // but never bleed a loose mmproj from the top-level baseDir itself.
+      const dirMmprojName = dir !== baseDir ? pickBestMmproj(fileNames) : undefined
+      const dirMmproj = dirMmprojName ? path.join(dir, dirMmprojName) : inheritedMmproj
+
+      for (const group of groupDirectoryGgufs(dir, fileNames, dirMmproj)) {
+        const name = path.basename(group.primaryFile, ".gguf")
+        models.push({
+          id: group.primaryPath,
+          name,
+          path: group.primaryPath,
+          runtime: "llama.cpp",
+          source: { type: "local" },
+          sizeBytes: group.sizeBytes,
+          ...(group.mmprojPath ? { mmprojPath: group.mmprojPath } : {}),
+          ...detectGroupedGgufMetadata(group, name)
+        })
+      }
+
+      for (const sub of subdirs) {
+        scanDir(sub, dirMmproj)
       }
     } catch (err) {
       console.error(`Error scanning directory ${dir}: ${err}`)
@@ -613,27 +828,39 @@ function scanHFCacheGgufModels(hubDir: string): Model[] {
       if (!snapshotDir) continue
 
       try {
-        const files = fs.readdirSync(snapshotDir)
-        for (const file of files) {
-          if (!file.endsWith(".gguf")) continue
-
-          const filePath = path.join(snapshotDir, file)
-          const name = path.basename(file, ".gguf")
-          const hfRepo = `${parsed.org}/${parsed.repo}`
-
-          let sizeBytes = 0
-          try { sizeBytes = fs.statSync(filePath).size } catch { /* symlink/perm issue */ }
-
-          models.push({
-            id: `${hfRepo}:${file}`,
-            name,
-            path: filePath,
-            runtime: "llama.cpp",
-            source: { type: "hf", repo: hfRepo, file },
-            sizeBytes,
-            ...detectGgufMetadata(filePath, name)
-          })
+        const hfRepo = `${parsed.org}/${parsed.repo}`
+        const scanSnapshotDir = (dir: string, relPrefix: string, inheritedMmproj?: string): void => {
+          const dirEntries = fs.readdirSync(dir, { withFileTypes: true })
+          const fileNames: string[] = []
+          const subdirs: Array<{ full: string; rel: string }> = []
+          for (const e of dirEntries) {
+            if (e.isDirectory()) {
+              subdirs.push({ full: path.join(dir, e.name), rel: relPrefix ? `${relPrefix}/${e.name}` : e.name })
+            } else {
+              fileNames.push(e.name)
+            }
+          }
+          const dirMmprojName = pickBestMmproj(fileNames)
+          const dirMmproj = dirMmprojName ? path.join(dir, dirMmprojName) : inheritedMmproj
+          for (const group of groupDirectoryGgufs(dir, fileNames, dirMmproj)) {
+            const relFile = relPrefix ? `${relPrefix}/${group.primaryFile}` : group.primaryFile
+            const name = path.basename(group.primaryFile, ".gguf")
+            models.push({
+              id: `${hfRepo}:${relFile}`,
+              name,
+              path: group.primaryPath,
+              runtime: "llama.cpp",
+              source: { type: "hf", repo: hfRepo, file: relFile },
+              sizeBytes: group.sizeBytes,
+              ...(group.mmprojPath ? { mmprojPath: group.mmprojPath } : {}),
+              ...detectGroupedGgufMetadata(group, name)
+            })
+          }
+          for (const sub of subdirs) {
+            scanSnapshotDir(sub.full, sub.rel, dirMmproj)
+          }
         }
+        scanSnapshotDir(snapshotDir, "")
       } catch { /* unreadable snapshot, skip */ }
     }
   } catch (err) {

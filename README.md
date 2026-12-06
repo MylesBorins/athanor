@@ -88,7 +88,7 @@ athanor start    <id|slug> [-y]  start a model (bypassing confirmation with -y)
 athanor stop     [<id|slug>|--all] stop one or all running models
 athanor restart  <id|slug> [-y]  stop + start a model
 athanor logs     <id|slug> [-n N] tail last N lines of a model's log
-athanor pull     <repo> [--file F] download from Hugging Face and register
+athanor pull     <repo> [--file F] [--mmproj] download from Hugging Face and register
 athanor search   [q] [--mlx|--gguf] search Hugging Face Hub
 athanor trending [--mlx|--gguf]  view trending models on Hugging Face
 athanor formula  <slug> ...      tune launch flags (set, unset, clear, apply, save)

@@ -179,6 +179,37 @@ describe("runHfDownload", () => {
     expect(lines).toContain("stderr warning")
   })
 
+  it("forwards resolved HF token via HF_TOKEN env var to the sidecar process", async () => {
+    const prevHfToken = process.env.HF_TOKEN
+    const prevLegacyToken = process.env.HUGGING_FACE_HUB_TOKEN
+    delete process.env.HF_TOKEN
+    process.env.HUGGING_FACE_HUB_TOKEN = "hf_test_secret_token"
+    const { _resetTokenCache } = await import("./hf-token.js")
+    _resetTokenCache()
+
+    try {
+      const stdout = new EventEmitter()
+      const stderr = new EventEmitter()
+      const proc = Object.assign(new EventEmitter(), { stdout, stderr, kill: vi.fn() })
+      vi.mocked(spawn).mockReturnValueOnce(proc as any)
+
+      const p = runHfDownload({ repo: "unsloth/Qwen4-35B-A3B-GGUF", localDir })
+      proc.emit("exit", 0)
+      await p
+
+      const spawnCall = vi.mocked(spawn).mock.calls.at(-1)
+      expect(spawnCall?.[2]).toEqual(expect.objectContaining({
+        env: expect.objectContaining({ HF_TOKEN: "hf_test_secret_token" })
+      }))
+    } finally {
+      if (prevHfToken === undefined) delete process.env.HF_TOKEN
+      else process.env.HF_TOKEN = prevHfToken
+      if (prevLegacyToken === undefined) delete process.env.HUGGING_FACE_HUB_TOKEN
+      else process.env.HUGGING_FACE_HUB_TOKEN = prevLegacyToken
+      _resetTokenCache()
+    }
+  })
+
   it("handles in-flight abort signal by killing process and rejecting with PullAbortedError", async () => {
     const stdout = new EventEmitter()
     const stderr = new EventEmitter()

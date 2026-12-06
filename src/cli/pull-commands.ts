@@ -4,7 +4,7 @@ import { style, sym } from "./style.js"
 import { makeCliPullRenderer } from "./pull-renderer.js"
 import { warn, dim, ok } from "./shared.js"
 
-export async function cmdPull(repo: string, file?: string, revision?: string): Promise<void> {
+export async function cmdPull(repo: string, file?: string, revision?: string, mmproj?: boolean): Promise<void> {
   // The pull sidecar emits structured ProgressEvents; we render a
   // single carriage-return-updated line to stdout so the terminal
   // shows a clean rewriting bar instead of scrollback.
@@ -26,7 +26,7 @@ export async function cmdPull(repo: string, file?: string, revision?: string): P
   try {
     const render = makeCliPullRenderer()
     const res = await pullModel({
-      repo, file, revision,
+      repo, file, revision, mmproj,
       signal: ctl.signal,
       onEvent: render.onEvent
     })

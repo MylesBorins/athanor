@@ -7,6 +7,13 @@ import type {
 import { healthUrl } from "./health.js"
 import { runtimeModelId } from "./model-id.js"
 
+export function resolveMmprojPath(entry: ModelEntry, merged: LlamaConfig): string | undefined {
+  const configured = merged.mmproj?.trim()
+  if (configured === "off") return undefined
+  if (configured && configured !== "auto") return configured
+  return entry.mmprojPath?.trim() || undefined
+}
+
 export class LlamaAdapter implements RuntimeAdapter {
   type: RuntimeType = "llama.cpp"
 
@@ -62,11 +69,46 @@ export class LlamaAdapter implements RuntimeAdapter {
     if (merged.flashAttn !== undefined) {
       args.push("--flash-attn", String(merged.flashAttn))
     }
+
+    const isEngramCapable = entry.capabilities?.includes("engram") || false
+    const engramMode = merged.engramOffload ?? "auto"
+    const engramAutoActive =
+      (engramMode === "enabled") ||
+      (engramMode === "auto" && isEngramCapable)
+
+    const effectiveLoadMode = merged.loadMode ?? (engramAutoActive ? "mmap" : undefined)
+    const effectiveLazyMode = merged.lazyMode ?? (engramAutoActive ? "on" : undefined)
+    const effectiveOverrideTensor = merged.overrideTensor ?? (engramAutoActive ? "per_layer_token_embd=CPU" : undefined)
+
+    if (effectiveLoadMode !== undefined) {
+      args.push("--load-mode", String(effectiveLoadMode))
+    }
+    if (effectiveLazyMode !== undefined) {
+      args.push("--lazy-mode", String(effectiveLazyMode))
+    }
+    if (effectiveOverrideTensor !== undefined && effectiveOverrideTensor.trim().length > 0) {
+      args.push("-ot", effectiveOverrideTensor)
+    }
+    if (merged.pleFile !== undefined && merged.pleFile.trim().length > 0) {
+      args.push("--ple", merged.pleFile)
+    }
+
+    const effectiveMmproj = resolveMmprojPath(entry, merged)
+    if (merged.mmproj === "off") {
+      args.push("--no-mmproj")
+    } else if (effectiveMmproj) {
+      args.push("--mmproj", effectiveMmproj)
+    }
+
     if (merged.reasoningEffort !== undefined) {
       if (!args.includes("--jinja")) {
         args.push("--jinja")
       }
-      args.push("--reasoning-effort", String(merged.reasoningEffort))
+      if (merged.reasoningEffort === "off") {
+        args.push("--reasoning", "off")
+      } else {
+        args.push("--reasoning-effort", String(merged.reasoningEffort))
+      }
     }
 
     const isMtpCapable = entry.capabilities?.includes("mtp") || false
@@ -75,19 +117,25 @@ export class LlamaAdapter implements RuntimeAdapter {
 
     let effectiveSpecType = merged.specType
     let effectiveSpecDraftNgl = merged.specDraftNgl
+    let effectiveSpecDraftNMax = merged.specDraftNMax
 
     if (mtpActive && !effectiveSpecType) {
       effectiveSpecType = "draft-mtp"
       if (effectiveSpecDraftNgl === undefined) {
         effectiveSpecDraftNgl = 999
       }
+      // Unsloth benchmarks show draft depth 2 outperforms llama-server's default
+      // depth 3 on Apple Silicon for Qwen 4 / Engram MTP models.
+      if (effectiveSpecDraftNMax === undefined && isEngramCapable) {
+        effectiveSpecDraftNMax = 2
+      }
     }
 
     if (effectiveSpecType !== undefined) {
       args.push("--spec-type", effectiveSpecType)
     }
-    if (merged.specDraftNMax !== undefined) {
-      args.push("--spec-draft-n-max", String(merged.specDraftNMax))
+    if (effectiveSpecDraftNMax !== undefined) {
+      args.push("--spec-draft-n-max", String(effectiveSpecDraftNMax))
     }
     if (merged.specDraftNMin !== undefined) {
       args.push("--spec-draft-n-min", String(merged.specDraftNMin))

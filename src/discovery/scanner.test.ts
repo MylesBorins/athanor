@@ -348,4 +348,80 @@ describe("discovery scanner metadata helpers", () => {
     expect(meta.activeParams).toBe(2)
     expect(meta.metadataSource).toBe("gguf_header")
   })
+
+  it("groups split GGUF shards in quant subdirectories, inherits parent-dir mmproj, and detects Engram across shards", () => {
+    const repoDir = path.join(tmp, "unsloth--Qwen4-35B-A3B-GGUF")
+    const quantDir = path.join(repoDir, "UD-Q4_K_XL")
+    fs.mkdirSync(quantDir, { recursive: true })
+    const shard1 = path.join(quantDir, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
+    const shard2 = path.join(quantDir, "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf")
+    const mmproj = path.join(repoDir, "mmproj-BF16.gguf")
+
+    fs.writeFileSync(shard1, Buffer.from("nextn_predict_layers"))
+    fs.writeFileSync(shard2, Buffer.from("per_layer_token_embd"))
+    fs.writeFileSync(mmproj, Buffer.from("vision"))
+
+    const prevConfig = fs.existsSync(PATHS.config)
+      ? fs.readFileSync(PATHS.config, "utf8")
+      : null
+    fs.writeFileSync(PATHS.config, JSON.stringify({
+      modelDirs: { mlx: path.join(tmp, "mlx-empty"), llama: tmp }
+    }))
+
+    try {
+      const models = scanModels()
+      expect(models).toHaveLength(1)
+      const m = models[0]!
+      expect(m.path).toBe(shard1)
+      expect(m.sizeBytes).toBe(fs.statSync(shard1).size + fs.statSync(shard2).size)
+      expect(m.mmprojPath).toBe(mmproj)
+      expect(m.quantization).toBe("UD-Q4_K_XL")
+      expect(m.capabilities).toContain("mtp")
+      expect(m.capabilities).toContain("engram")
+      expect(m.capabilities).toContain("reasoning_effort")
+    } finally {
+      if (prevConfig === null) {
+        try { fs.unlinkSync(PATHS.config) } catch { /* absent */ }
+      } else {
+        fs.writeFileSync(PATHS.config, prevConfig)
+      }
+    }
+  })
+
+  it("reads nested text_config, inline quantization_config, and standalone chat_template.jinja for MLX VLM repos", async () => {
+    const { detectReasoningEffort } = await import("./scanner.js")
+    const mlxDir = path.join(tmp, "Qwen4-35B-A3B-MLX-4bit")
+    fs.mkdirSync(mlxDir, { recursive: true })
+    fs.writeFileSync(path.join(mlxDir, "config.json"), JSON.stringify({
+      model_type: "qwen4_moe",
+      vision_config: {},
+      quantization_config: { bits: 4 },
+      text_config: {
+        max_position_embeddings: 1048576,
+        num_experts: 128,
+        num_experts_per_tok: 8,
+        num_attention_heads: 32,
+        num_key_value_heads: 4
+      }
+    }))
+    fs.writeFileSync(
+      path.join(mlxDir, "chat_template.jinja"),
+      "{% set reasoning_effort = reasoning_effort | default('high') %}{% if reasoning_effort in ['xhigh', 'high', 'low', 'off'] %}{% endif %}"
+    )
+
+    const meta = detectMlxMetadata(mlxDir, "Qwen4-35B-A3B-MLX-4bit")
+    expect(meta.architectureFamily).toBe("qwen")
+    expect(meta.trainedContextLength).toBe(1048576)
+    expect(meta.quantization).toBe("4-bit")
+    expect(meta.isMoe).toBe(true)
+    expect(meta.headCount).toBe(32)
+    expect(meta.kvHeadCount).toBe(4)
+    expect(meta.gqaRatio).toBe(0.125)
+
+    expect(detectReasoningEffort(mlxDir)).toEqual({
+      enum: ["xhigh", "high", "low", "off"],
+      templateDefault: "high",
+      athanorDefault: "high"
+    })
+  })
 })

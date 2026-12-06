@@ -8,11 +8,12 @@ export interface UpdateStatus {
   hint?: string
 }
 
-function capture(cmd: string, args: string[]): Promise<{ code: number | null; stdout: string }> {
+function capture(cmd: string, args: string[], includeStderr = false): Promise<{ code: number | null; stdout: string }> {
   return new Promise(resolve => {
-    const proc = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] })
+    const proc = spawn(cmd, args, { stdio: ["ignore", "pipe", includeStderr ? "pipe" : "ignore"] })
     const chunks: Buffer[] = []
     proc.stdout?.on("data", c => chunks.push(c as Buffer))
+    if (includeStderr) proc.stderr?.on("data", c => chunks.push(c as Buffer))
     proc.on("error", () => resolve({ code: null, stdout: "" }))
     proc.on("exit", code => {
       resolve({ code, stdout: Buffer.concat(chunks).toString("utf8").trim() })
@@ -106,6 +107,13 @@ function brewCellarVersion(binaryPath: string): string | null {
   }
 }
 
+async function llamaServerBuild(binaryPath: string): Promise<string | null> {
+  const { code, stdout } = await capture(binaryPath, ["--version"], true)
+  if (code !== 0 || !stdout) return null
+  const match = stdout.match(/\bbuild\s+(\d+)\b/i)
+  return match ? `b${match[1]}` : null
+}
+
 export async function binaryVersion(binary: string, binaryPath: string): Promise<string | null> {
   switch (binary) {
     case "mlx_lm.server":
@@ -114,15 +122,21 @@ export async function binaryVersion(binary: string, binaryPath: string): Promise
       return uvToolVersion(binaryPath, ["mlx-vlm"])
     case "hf":
       return uvToolVersion(binaryPath, ["huggingface-hub", "huggingface_hub", "hf"])
-    case "llama-server":
-      return brewCellarVersion(binaryPath)
+    case "llama-server": {
+      const cellar = brewCellarVersion(binaryPath)
+      if (cellar && /^b\d+/i.test(cellar)) return cellar
+      const build = await llamaServerBuild(binaryPath)
+      if (cellar && build) return `${cellar} (${build})`
+      return cellar ?? build
+    }
     default:
       return null
   }
 }
 
 function parseVersionTuple(input: string): number[] {
-  const nums = input.match(/\d+/g)
+  const base = input.replace(/\s*\([^)]*\)/g, "")
+  const nums = base.match(/\d+/g)
   return nums ? nums.map(n => Number(n)) : []
 }
 

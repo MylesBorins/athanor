@@ -1,3 +1,4 @@
+import * as fs from "fs"
 import * as os from "os"
 import * as path from "path"
 import type { ModelEntry } from "../types/index.js"
@@ -12,7 +13,14 @@ import {
   listGgufFiles
 } from "./api.js"
 import { runHfDownload, resolveMlxSnapshot, type ProgressEvent } from "./download.js"
-import { detectMlxCapabilities } from "../discovery/scanner.js"
+import {
+  detectGgufEngram,
+  detectMlxCapabilities,
+  isMmprojGguf,
+  isMtpSidecarGguf,
+  parseGgufShard,
+  pickBestMmproj
+} from "../discovery/scanner.js"
 
 export { fetchRepoInfo, inferRuntimeFromRepo, listGgufFiles } from "./api.js"
 
@@ -24,6 +32,7 @@ export interface PullOptions {
   repo: string
   file?: string
   revision?: string
+  mmproj?: boolean
   onLine?: (line: string) => void
   // Structured progress stream from the huggingface_hub sidecar.
   // Consumers render their own progress UI from these events.
@@ -38,6 +47,62 @@ export interface PullResult {
   entry: ModelEntry
 }
 
+function selectableGgufFiles(ggufs: Array<{ rfilename: string }>): string[] {
+  const names = ggufs.map(g => g.rfilename).filter(name => !isMmprojGguf(name) && !isMtpSidecarGguf(name))
+  const shardGroups = new Map<string, Array<{ name: string; index: number; total: number }>>()
+  const standalone: string[] = []
+  for (const name of names) {
+    const shard = parseGgufShard(name)
+    if (shard) {
+      const list = shardGroups.get(shard.prefix) ?? []
+      list.push({ name, index: shard.index, total: shard.total })
+      shardGroups.set(shard.prefix, list)
+    } else {
+      standalone.push(name)
+    }
+  }
+  const primaries: string[] = []
+  for (const shards of shardGroups.values()) {
+    const first = shards.find(s => s.index === 1)
+    if (first && shards.length === first.total) primaries.push(first.name)
+  }
+  return [...standalone, ...primaries]
+}
+
+function resolveGgufPullPatterns(
+  selectedFile: string,
+  allGgufs: Array<{ rfilename: string }>,
+  includeMmproj?: boolean
+): { primaryFile: string; shardFiles: string[]; allowPatterns?: string[]; mmprojFile?: string } {
+  const names = allGgufs.map(g => g.rfilename)
+  let primaryFile = selectedFile
+  let shardFiles = [selectedFile]
+
+  const shard = parseGgufShard(selectedFile)
+  if (shard) {
+    const siblings = names
+      .map(name => ({ name, parsed: parseGgufShard(name) }))
+      .filter((x): x is { name: string; parsed: NonNullable<ReturnType<typeof parseGgufShard>> } =>
+        x.parsed !== null && x.parsed.prefix === shard.prefix
+      )
+      .sort((a, b) => a.parsed.index - b.parsed.index)
+    if (siblings.length > 0) {
+      shardFiles = siblings.map(s => s.name)
+      const first = siblings.find(s => s.parsed.index === 1)
+      if (first) primaryFile = first.name
+    }
+  }
+
+  const mmprojFile = includeMmproj ? pickBestMmproj(names) : undefined
+  const patterns = mmprojFile ? [...shardFiles, mmprojFile] : shardFiles
+  return {
+    primaryFile,
+    shardFiles,
+    allowPatterns: patterns.length > 1 ? patterns : undefined,
+    mmprojFile
+  }
+}
+
 export async function pull(opts: PullOptions): Promise<PullResult> {
   const info = await fetchRepoInfo(opts.repo, opts.revision)
   const runtime = inferRuntimeFromRepo(info)
@@ -48,14 +113,21 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   }
 
   let file = opts.file
-  if (runtime === "llama.cpp" && !file) {
-    const ggufs = listGgufFiles(info)
-    if (ggufs.length === 1) file = ggufs[0]!.rfilename
-    else {
-      throw new Error(
-        `Multiple GGUF files in ${opts.repo}; specify --file <name.gguf>. Available: ${ggufs.map(g => g.rfilename).join(", ")}`
-      )
+  let ggufPullPlan: ReturnType<typeof resolveGgufPullPatterns> | undefined
+  if (runtime === "llama.cpp") {
+    const ggufs = listGgufFiles(info) ?? []
+    if (!file) {
+      const selectable = selectableGgufFiles(ggufs)
+      if (selectable.length === 1) file = selectable[0]!
+      else {
+        const available = selectable.length > 0 ? selectable : ggufs.map(g => g.rfilename)
+        throw new Error(
+          `Multiple GGUF files in ${opts.repo}; specify --file <name.gguf>. Available: ${available.join(", ")}`
+        )
+      }
     }
+    ggufPullPlan = resolveGgufPullPatterns(file, ggufs, opts.mmproj)
+    file = ggufPullPlan.primaryFile
   }
 
   const dirs = getModelDirs()
@@ -67,6 +139,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     repo: opts.repo,
     localDir,
     file,
+    allowPatterns: ggufPullPlan?.allowPatterns,
     revision: opts.revision,
     onLine: opts.onLine,
     onEvent: opts.onEvent,
@@ -85,6 +158,58 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   // resolvedPath for MLX points at snapshots/<hash>/ — that's where
   // config.json lives and what detectMlxCapabilities expects.
   const mlxCapabilities = runtime === "mlx" ? detectMlxCapabilities(materializedPath) : undefined
+
+  if (runtime === "llama.cpp" && ggufPullPlan) {
+    const shardPaths = ggufPullPlan.shardFiles.map(f => path.join(localDir, f))
+    let totalSize = 0
+    let countedAny = false
+    for (const sp of shardPaths) {
+      try {
+        totalSize += fs.statSync(sp).size
+        countedAny = true
+      } catch { /* file may not exist in mocked tests */ }
+    }
+    let mmprojPath: string | undefined
+    const primaryDir = path.dirname(materializedPath)
+    if (ggufPullPlan.mmprojFile) {
+      const candidate = path.join(localDir, ggufPullPlan.mmprojFile)
+      if (fs.existsSync(candidate)) mmprojPath = candidate
+    } else {
+      for (const searchDir of [primaryDir, localDir]) {
+        if (!fs.existsSync(searchDir)) continue
+        try {
+          const siblingMmproj = pickBestMmproj(fs.readdirSync(searchDir))
+          if (siblingMmproj) {
+            mmprojPath = path.join(searchDir, siblingMmproj)
+            break
+          }
+        } catch { /* ignore */ }
+      }
+    }
+    const baseInput = pullToMaterializeInput(
+      opts.repo,
+      file,
+      opts.revision,
+      runtime,
+      materializedPath,
+      mlxCapabilities,
+      {
+        ...(countedAny ? { sizeBytes: totalSize } : {}),
+        ...(mmprojPath ? { mmprojPath } : {})
+      }
+    )
+    if (!baseInput.capabilities?.includes("engram") && shardPaths.length > 1) {
+      for (const extraShard of shardPaths.slice(1)) {
+        if (detectGgufEngram(extraShard)) {
+          baseInput.capabilities = [...(baseInput.capabilities ?? []), "engram"]
+          break
+        }
+      }
+    }
+    return {
+      entry: materializeRegistryEntry(baseInput).entry
+    }
+  }
 
   return {
     entry: materializeRegistryEntry(

@@ -80,16 +80,32 @@ function estimateParamCount(entry: ModelEntry, _weightGiB: number): number {
   let bytesPerWeight = 2.0
   const q = entry.quantization?.toUpperCase()
   if (q) {
-    if (q.includes("Q4") || q.includes("AWQ") || q.includes("GPTQ") || q.includes("4-BIT") || q.includes("4BIT")) {
+    if (q.includes("IQ1")) {
+      bytesPerWeight = 0.2
+    } else if (q.includes("Q2") || q.includes("IQ2") || q.includes("2-BIT") || q.includes("2BIT")) {
+      bytesPerWeight = 0.3
+    } else if (q.includes("Q3") || q.includes("IQ3") || q.includes("3-BIT") || q.includes("3BIT")) {
+      bytesPerWeight = 0.4
+    } else if (q.includes("Q4") || q.includes("IQ4") || q.includes("AWQ") || q.includes("GPTQ") || q.includes("4-BIT") || q.includes("4BIT")) {
       bytesPerWeight = 0.5
+    } else if (q.includes("Q6") || q.includes("6-BIT") || q.includes("6BIT")) {
+      bytesPerWeight = 0.75
     } else if (q.includes("Q8") || q.includes("8-BIT") || q.includes("8BIT") || q.includes("INT8") || q.includes("FP8")) {
       bytesPerWeight = 1.0
     }
   } else {
     // Check if repo name or ID implies quantization
     const idLower = entry.id.toLowerCase()
-    if (idLower.includes("4bit") || idLower.includes("awq") || idLower.includes("gptq") || idLower.includes("q4")) {
+    if (idLower.includes("iq1")) {
+      bytesPerWeight = 0.2
+    } else if (idLower.includes("2bit") || idLower.includes("q2") || idLower.includes("iq2")) {
+      bytesPerWeight = 0.3
+    } else if (idLower.includes("3bit") || idLower.includes("q3") || idLower.includes("iq3")) {
+      bytesPerWeight = 0.4
+    } else if (idLower.includes("4bit") || idLower.includes("awq") || idLower.includes("gptq") || idLower.includes("q4") || idLower.includes("iq4")) {
       bytesPerWeight = 0.5
+    } else if (idLower.includes("6bit") || idLower.includes("q6")) {
+      bytesPerWeight = 0.75
     } else if (idLower.includes("8bit") || idLower.includes("int8") || idLower.includes("q8")) {
       bytesPerWeight = 1.0
     }
@@ -111,13 +127,32 @@ function estimateActiveParams(entry: ModelEntry, totalParams: number): number {
   return totalParams
 }
 
+// Fraction of total on-disk weights resident in RAM when an Engram / PLE table
+// is lazily mmap'd from SSD (e.g. Qwen4-35B-A3B: ~37B MoE+MTP resident out of ~57B total).
+const ENGRAM_RESIDENT_WEIGHT_RATIO = 0.65
+
+function isEngramOffloadActive(entry: ModelEntry): boolean {
+  if (!entry.capabilities?.includes("engram")) return false
+  if (entry.runtime !== "llama.cpp") return false
+  const activeFormula = entry.formula ?? entry.preset
+  if (activeFormula?.runtime === "llama.cpp") {
+    const llama = activeFormula.llama
+    if (llama.engramOffload === "disabled" || llama.lazyMode === "off" || llama.loadMode === "none") {
+      return false
+    }
+  }
+  return true
+}
+
 export function estimateFootprintGiB(entry: ModelEntry, contextLength: number): number {
   const weightGiB = (entry.sizeBytes ?? 0) / (1024 ** 3)
   const totalParams = estimateParamCount(entry, weightGiB)
   const activeParams = estimateActiveParams(entry, totalParams)
 
-  // 1. Weight Size GiB
-  const weightsGiB = weightGiB
+  // 1. Weight Size GiB (discount SSD-offloaded Engram table when lazy mmap is active)
+  const weightsGiB = isEngramOffloadActive(entry)
+    ? weightGiB * ENGRAM_RESIDENT_WEIGHT_RATIO
+    : weightGiB
 
   // 2. KV Cache Size GiB
   let kvQuantFactor = 1.0
@@ -228,6 +263,9 @@ function buildExplanation(entry: ModelEntry, fitBand: FitBand, estimatedFootprin
         ? `MoE: ~${activeB}B active params per token (${totalB}B stored)`
         : "MoE architecture — total params stored, fewer active per token"
     )
+  }
+  if (isEngramOffloadActive(entry)) {
+    clauses.push("Engram table SSD-offloaded via lazy mmap")
   }
   if (entry.metadataSource === "file_size_only") {
     clauses.push("note: metadata unavailable — estimates from file size only")

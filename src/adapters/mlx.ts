@@ -72,6 +72,13 @@ export class MlxAdapter implements RuntimeAdapter {
     if (merged.draftModel !== undefined && merged.draftModel.trim().length > 0) {
       extra.push("--draft-model", merged.draftModel)
     }
+    if (merged.reasoningEffort !== undefined && merged.reasoningEffort.trim().length > 0) {
+      const effort = merged.reasoningEffort.trim()
+      const templateArgs = effort === "off"
+        ? { enable_thinking: false }
+        : { reasoning_effort: effort }
+      extra.push("--chat-template-args", JSON.stringify(templateArgs))
+    }
 
     return {
       cmd: mlxBinary(entry),

@@ -82,10 +82,16 @@ export function inferRuntimeFromRepo(info: HfRepoInfo): RuntimeType | undefined 
   return undefined
 }
 
-export async function fetchRepoTree(repo: string, revision = "main", path = ""): Promise<HfTreeEntry[]> {
+export async function fetchRepoTree(
+  repo: string,
+  revision = "main",
+  path = "",
+  recursive = false
+): Promise<HfTreeEntry[]> {
   const trimmed = path.replace(/^\/+|\/+$/g, "")
   const suffix = trimmed ? `/${trimmed}` : "/"
-  const url = `https://huggingface.co/api/models/${repo}/tree/${encodeURIComponent(revision)}${suffix}`
+  const query = recursive ? "?recursive=true" : ""
+  const url = `https://huggingface.co/api/models/${repo}/tree/${encodeURIComponent(revision)}${suffix}${query}`
   const res = await fetch(url, { headers: hfHeaders() })
   if (!res.ok) throw new Error(`HF tree ${res.status} for ${repo}`)
   const body = await res.json() as unknown

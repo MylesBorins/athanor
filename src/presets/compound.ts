@@ -56,6 +56,7 @@ export const COMPOUND_KNOBS: CompoundKnob[] = [
       { key: "off", label: "off (unset)" },
       { key: "low", label: "low" },
       { key: "medium", label: "medium" },
+      { key: "high", label: "high" },
       { key: "xhigh", label: "xhigh" }
     ]
   },
@@ -94,7 +95,7 @@ export const CATEGORIES_LLAMA: PresetCategory[] = [
   },
   {
     name: "MEMORY & KV CACHE",
-    keys: ["cacheRam", "cacheTypeK", "cacheTypeV", "flashAttn"]
+    keys: ["cacheRam", "cacheTypeK", "cacheTypeV", "flashAttn", "engramOffload", "loadMode", "lazyMode", "overrideTensor", "pleFile", "mmproj"]
   },
   {
     name: "SAMPLING & PENALTIES",

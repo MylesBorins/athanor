@@ -119,7 +119,8 @@ export const DEFAULT_CONFIG: Config = {
     batchSize: 2048,
     ubatchSize: 512,
     parallel: 1,
-    speculativeMode: "auto"
+    speculativeMode: "auto",
+    engramOffload: "auto"
   },
   supervisor: {
     policy: "single-active",
@@ -344,6 +345,35 @@ function sanitizeConfig(config: Config): Config {
   if (next.llama.reasoningEffort !== undefined && (typeof next.llama.reasoningEffort !== "string" || !next.llama.reasoningEffort.trim())) {
     console.error("Invalid config.llama.reasoningEffort; removing")
     delete next.llama.reasoningEffort
+  }
+  if (next.llama.loadMode !== undefined && (typeof next.llama.loadMode !== "string" || !next.llama.loadMode.trim())) {
+    console.error("Invalid config.llama.loadMode; removing")
+    delete next.llama.loadMode
+  }
+  if (next.llama.lazyMode !== undefined && (typeof next.llama.lazyMode !== "string" || !next.llama.lazyMode.trim())) {
+    console.error("Invalid config.llama.lazyMode; removing")
+    delete next.llama.lazyMode
+  }
+  if (next.llama.overrideTensor !== undefined && (typeof next.llama.overrideTensor !== "string" || !next.llama.overrideTensor.trim())) {
+    console.error("Invalid config.llama.overrideTensor; removing")
+    delete next.llama.overrideTensor
+  }
+  if (next.llama.pleFile !== undefined && (typeof next.llama.pleFile !== "string" || !next.llama.pleFile.trim())) {
+    console.error("Invalid config.llama.pleFile; removing")
+    delete next.llama.pleFile
+  }
+  if (next.llama.mmproj !== undefined && (typeof next.llama.mmproj !== "string" || !next.llama.mmproj.trim())) {
+    console.error("Invalid config.llama.mmproj; removing")
+    delete next.llama.mmproj
+  }
+  if (
+    next.llama.engramOffload !== undefined &&
+    next.llama.engramOffload !== "auto" &&
+    next.llama.engramOffload !== "enabled" &&
+    next.llama.engramOffload !== "disabled"
+  ) {
+    console.error("Invalid config.llama.engramOffload; using default")
+    next.llama.engramOffload = DEFAULT_CONFIG.llama.engramOffload
   }
 
   // threads was removed in favour of llama-server auto-detection.

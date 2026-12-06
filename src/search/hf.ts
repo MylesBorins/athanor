@@ -142,22 +142,64 @@ const DTYPE_BYTES: Record<string, number> = {
   F8_E4M3: 1, F8_E5M2: 1
 }
 
-function sizeFromSafetensors(st: unknown): number | undefined {
-  if (!st || typeof st !== "object") return undefined
-  const params = (st as { parameters?: unknown }).parameters
-  if (!params || typeof params !== "object") return undefined
-  let total = 0
-  for (const [dtype, count] of Object.entries(params as Record<string, unknown>)) {
-    const bytes = DTYPE_BYTES[dtype]
-    if (bytes && typeof count === "number") total += bytes * count
+function inferQuantBits(id: string, tags: string[]): number | undefined {
+  for (const tag of tags) {
+    const m = tag.match(/^(\d+)-bit$/i)
+    if (m) return Number(m[1])
   }
-  return total > 0 ? total : undefined
+  const idMatch = id.match(/(?:^|[^a-z0-9])(\d+)bit(?:$|[^a-z0-9])/i)
+  return idMatch ? Number(idMatch[1]) : undefined
+}
+
+function sizeFromSafetensors(st: unknown, id = "", tags: string[] = []): number | undefined {
+  if (!st || typeof st !== "object") return undefined
+  const stObj = st as { parameters?: unknown; total?: unknown }
+  const params = stObj.parameters
+  if (!params || typeof params !== "object") return undefined
+  const entries = Object.entries(params as Record<string, unknown>)
+  const paramSum = entries.reduce((sum, [, count]) => sum + (typeof count === "number" ? count : 0), 0)
+  const declaredTotal = typeof stObj.total === "number" && stObj.total > 0 ? stObj.total : undefined
+  const quantBits = inferQuantBits(id, tags)
+  // HF's safetensors indexer sometimes reports logical (unpacked) parameter counts
+  // under U32 for quantized MLX checkpoints (so sum(parameters) === total), rather
+  // than packed uint32 element counts (where sum(parameters) << total).
+  const u32IsUnpacked =
+    quantBits !== undefined &&
+    quantBits > 0 &&
+    quantBits < 32 &&
+    declaredTotal !== undefined &&
+    paramSum >= declaredTotal * 0.9
+
+  let total = 0
+  for (const [dtype, count] of entries) {
+    if (typeof count !== "number") continue
+    const bytes = dtype === "U32" && u32IsUnpacked
+      ? quantBits / 8
+      : DTYPE_BYTES[dtype]
+    if (bytes) total += bytes * count
+  }
+  return total > 0 ? Math.round(total) : undefined
 }
 
 function sizeFromGguf(gg: unknown): number | undefined {
   if (!gg || typeof gg !== "object") return undefined
   const n = (gg as { totalFileSize?: unknown }).totalFileSize
   return typeof n === "number" && n > 0 ? n : undefined
+}
+
+function sizeFromUsedStorage(used: unknown): number | undefined {
+  return typeof used === "number" && used > 0 ? used : undefined
+}
+
+function resolveRepoSizeBytes(b: Record<string, unknown>, id: string, tags: string[]): number | undefined {
+  const ggufSize = sizeFromGguf(b.gguf)
+  if (ggufSize !== undefined) return ggufSize
+  const stSize = sizeFromSafetensors(b.safetensors, id, tags)
+  const storageSize = sizeFromUsedStorage(b.usedStorage)
+  if (stSize !== undefined && storageSize !== undefined) {
+    return stSize > storageSize * 1.25 ? storageSize : stSize
+  }
+  return stSize ?? storageSize
 }
 // Pipeline tags that are definitively not text-generation-compatible.
 // Models with these tags cannot be served by mlx_lm / llama-server so
@@ -215,7 +257,7 @@ function parseOne(raw: unknown, sourceFallback?: "exact-repo"): SearchResult | n
     runtime,
     license: extractLicense(tags),
     pipelineTag,
-    sizeBytes: sizeFromGguf(b.gguf) ?? sizeFromSafetensors(b.safetensors),
+    sizeBytes: resolveRepoSizeBytes(b, rawId, tags),
     sourceFallback
   }
 }
@@ -495,13 +537,26 @@ function isMmproj(name: string): boolean {
   return /(^|\/)mmproj[-_]/i.test(name)
 }
 
-function isShard(name: string): boolean {
-  return /-\d{5}-of-\d{5}\.gguf$/i.test(name)
+function isMtpSidecar(name: string): boolean {
+  return /(^|\/)mtp[-_.]/i.test(name)
+}
+
+function parseShardName(name: string): { prefix: string; index: number; total: number } | null {
+  const m = name.match(/^(.+)-(\d{5})-of-(\d{5})\.gguf$/i)
+  if (!m) return null
+  const index = Number(m[2])
+  const total = Number(m[3])
+  if (!Number.isInteger(index) || !Number.isInteger(total) || index < 1 || total < 1 || index > total) {
+    return null
+  }
+  return { prefix: m[1]!, index, total }
 }
 
 function quantRank(name: string): number {
   const n = name.toUpperCase()
+  if (n.includes("UD-Q4_K_XL") || n.includes("Q4_K_XL")) return 1050
   if (n.includes("Q4_K_M")) return 1000
+  if (n.includes("UD-IQ4_XS")) return 950
   if (n.includes("Q5_K_M")) return 900
   if (n.includes("Q6_K")) return 800
   if (n.includes("Q4_K_S")) return 700
@@ -513,15 +568,39 @@ function quantRank(name: string): number {
   return 100
 }
 
-function ggufCandidates(siblings: HfSibling[]): HfSibling[] {
-  return siblings.filter(s => {
+function ggufCandidates(siblings: HfSibling[], treeSizes?: Map<string, number>): HfSibling[] {
+  const standalone: HfSibling[] = []
+  const shardGroups = new Map<string, Array<{ sibling: HfSibling; index: number; total: number }>>()
+
+  for (const s of siblings) {
     const name = s.rfilename
-    return name.toLowerCase().endsWith(".gguf") && !isMmproj(name) && !isShard(name)
-  })
+    if (!name.toLowerCase().endsWith(".gguf") || isMmproj(name) || isMtpSidecar(name)) continue
+    const size = treeSizes?.get(name) ?? s.size
+    const withSize: HfSibling = { ...s, size }
+    const shard = parseShardName(name)
+    if (shard) {
+      const list = shardGroups.get(shard.prefix) ?? []
+      list.push({ sibling: withSize, index: shard.index, total: shard.total })
+      shardGroups.set(shard.prefix, list)
+    } else {
+      standalone.push(withSize)
+    }
+  }
+
+  for (const shards of shardGroups.values()) {
+    const first = shards.find(s => s.index === 1)
+    if (!first || shards.length !== first.total) continue
+    const knownSizes = shards.map(s => s.sibling.size).filter((v): v is number => typeof v === "number" && v > 0)
+    const totalSize = knownSizes.length === shards.length
+      ? knownSizes.reduce((sum, n) => sum + n, 0)
+      : first.sibling.size
+    standalone.push({ rfilename: first.sibling.rfilename, size: totalSize })
+  }
+
+  return standalone
 }
 
-function pickDefaultGgufFile(siblings: HfSibling[]): HfSibling | undefined {
-  const candidates = ggufCandidates(siblings)
+function pickDefaultGgufCandidate(candidates: HfSibling[]): HfSibling | undefined {
   if (candidates.length === 0) return undefined
   return [...candidates].sort((a, b) => {
     const rank = quantRank(b.rfilename) - quantRank(a.rfilename)
@@ -541,10 +620,9 @@ export async function enrichSelectionHint(result: SearchResult): Promise<SearchS
   const pending = (async (): Promise<SearchSelectionHint> => {
     if (result.runtime !== "llama.cpp") return { runtime: result.runtime }
     const info = await fetchRepoInfo(result.id)
-    const candidates = ggufCandidates(info.siblings)
     let treeSizes = new Map<string, number>()
     try {
-      const tree = await fetchRepoTree(result.id)
+      const tree = await fetchRepoTree(result.id, "main", "", true)
       treeSizes = new Map<string, number>(
         tree
           .filter(entry => entry.type === "file" && entry.path.toLowerCase().endsWith(".gguf"))
@@ -554,11 +632,8 @@ export async function enrichSelectionHint(result: SearchResult): Promise<SearchS
     } catch {
       // Fall back to sibling metadata when tree lookup fails.
     }
-    const candidatesWithSizes = candidates.map(c => ({
-      ...c,
-      size: treeSizes.get(c.rfilename) ?? c.size
-    }))
-    const chosen = pickDefaultGgufFile(candidatesWithSizes)
+    const candidatesWithSizes = ggufCandidates(info.siblings, treeSizes)
+    const chosen = pickDefaultGgufCandidate(candidatesWithSizes)
     return {
       runtime: "llama.cpp",
       defaultFile: chosen?.rfilename,

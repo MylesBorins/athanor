@@ -25,13 +25,21 @@ function resolve(): string | undefined {
   const envToken = process.env.HF_TOKEN ?? process.env.HUGGING_FACE_HUB_TOKEN
   if (envToken) return envToken.trim() || undefined
 
-  const tokenPath = path.join(os.homedir(), ".cache", "huggingface", "token")
-  try {
-    const content = fs.readFileSync(tokenPath, "utf8").trim()
-    return content || undefined
-  } catch {
-    return undefined
+  const candidates = [
+    process.env.HF_TOKEN_PATH,
+    process.env.HF_HOME ? path.join(process.env.HF_HOME, "token") : undefined,
+    path.join(os.homedir(), ".cache", "huggingface", "token")
+  ].filter((p): p is string => Boolean(p && p.trim()))
+
+  for (const tokenPath of candidates) {
+    try {
+      const content = fs.readFileSync(tokenPath, "utf8").trim()
+      if (content) return content
+    } catch {
+      // try next location
+    }
   }
+  return undefined
 }
 
 // Returns headers suitable for spreading into a fetch() call.

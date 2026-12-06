@@ -37,10 +37,21 @@ describe("search repo hint cache", () => {
     })
   })
 
-  it("evicts stale repo hints on load", () => {
+  it("evicts stale repo hints and ignores older cache schema versions on load", () => {
     fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true })
     fs.writeFileSync(CACHE_FILE, JSON.stringify({
       version: 1,
+      repos: {
+        "old-version/repo": {
+          hint: { runtime: "llama.cpp", defaultFile: "MTP/mtp-Q8_0.gguf" },
+          updatedAt: Date.now()
+        }
+      }
+    }, null, 2), "utf8")
+    expect(loadRepoHintCache()).toEqual({})
+
+    fs.writeFileSync(CACHE_FILE, JSON.stringify({
+      version: 2,
       repos: {
         "fresh/repo": {
           hint: { runtime: "mlx", ggufTotalSizeBytes: 42 },

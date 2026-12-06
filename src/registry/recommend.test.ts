@@ -342,4 +342,29 @@ describe("buildRecommendation", () => {
     expect(rec.explanation).toContain("Multi-Token Prediction (MTP)")
     expect(rec.explanation).toContain("spec-type=draft-mtp")
   })
+
+  it("discounts SSD-offloaded Engram weights for engram-capable llama models", () => {
+    const qwen4 = modelEntry({
+      id: "unsloth/Qwen4-35B-A3B-GGUF:Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      slug: "qwen4-35b-a3b",
+      runtime: "llama.cpp",
+      sizeBytes: 34 * 1024 ** 3,
+      isMoe: true,
+      activeParams: 3_000_000_000,
+      architectureFamily: "qwen",
+      quantization: "UD-Q4_K_XL",
+      capabilities: ["engram", "mtp"],
+      metadataSource: "gguf_header"
+    })
+    const offloadedRec = buildRecommendation(qwen4, machineProfile(36))
+    expect(offloadedRec.estimatedFootprintGiB).toBeLessThan(29)
+    expect(offloadedRec.fitBand).not.toBe("risky")
+    expect(offloadedRec.explanation).toContain("Engram table SSD-offloaded via lazy mmap")
+
+    const noOffload = modelEntry({
+      ...qwen4,
+      formula: { runtime: "llama.cpp", llama: { engramOffload: "disabled" } }
+    })
+    expect(estimateFootprintGiB(noOffload, 32768)).toBeGreaterThan(estimateFootprintGiB(qwen4, 32768) + 10)
+  })
 })

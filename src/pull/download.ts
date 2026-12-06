@@ -3,6 +3,7 @@ import * as fs from "fs"
 import * as path from "path"
 import { fileURLToPath } from "url"
 import { resolvePythonForHf } from "./resolve-python.js"
+import { readHfToken } from "./hf-token.js"
 
 // Events emitted by the hf_pull.py sidecar. The shape mirrors
 // tqdm.format_dict plus a small state machine envelope (resolving →
@@ -19,6 +20,7 @@ export interface DownloadOptions {
   repo: string
   localDir: string
   file?: string
+  allowPatterns?: string[]
   revision?: string
   // Free-form stderr lines from the sidecar (warnings, tracebacks).
   // Structured progress is delivered via onEvent instead.
@@ -82,11 +84,12 @@ export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
       repo: opts.repo,
       revision: opts.revision ?? null,
       file: opts.file ?? null,
+      allow_patterns: opts.allowPatterns && opts.allowPatterns.length > 0 ? opts.allowPatterns : null,
       // snapshot_download writes to local_dir when set, otherwise
       // into ~/.cache/huggingface/hub. MLX pulls keep the classic
       // cache layout so scanner + external hf tools stay consistent;
-      // GGUF pulls use local_dir for a flat file.
-      local_dir: opts.file ? opts.localDir : null
+      // GGUF pulls use local_dir for a flat file (or shard set).
+      local_dir: (opts.file || (opts.allowPatterns && opts.allowPatterns.length > 0)) ? opts.localDir : null
     })
 
     const sidecar = resolveSidecarScript()
@@ -95,8 +98,10 @@ export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
       return
     }
 
+    const token = readHfToken()
     const proc = spawn(python, [sidecar, payload], {
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", "pipe", "pipe"],
+      env: token ? { ...process.env, HF_TOKEN: token } : process.env
     })
 
     // NDJSON on stdout: buffer by line, JSON-parse, deliver to
