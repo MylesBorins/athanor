@@ -120,11 +120,14 @@ function extractLicense(tags: string[]): string | undefined {
   return t ? t.slice("license:".length) : undefined
 }
 
+const MLX_NAME_RE = /(?:^|[^a-z0-9])mlx(?:$|[^a-z0-9])/i
+const GGUF_NAME_RE = /(?:^|[^a-z0-9])gguf(?:$|[^a-z0-9])/i
+
 function runtimeFromTags(id: string, tags: string[]): RuntimeType | undefined {
   if (tags.includes("gguf")) return "llama.cpp"
   if (tags.includes("mlx")) return "mlx"
-  if (/\bmlx\b/i.test(id)) return "mlx"
-  if (/\bgguf\b/i.test(id)) return "llama.cpp"
+  if (MLX_NAME_RE.test(id)) return "mlx"
+  if (GGUF_NAME_RE.test(id)) return "llama.cpp"
   return undefined
 }
 
@@ -188,6 +191,7 @@ function isLikelyAthanorSearchCandidate(tags: string[], pipelineTag?: string): b
 }
 
 function parseOne(raw: unknown, sourceFallback?: "exact-repo"): SearchResult | null {
+  if (!raw || typeof raw !== "object") return null
   const b = raw as Record<string, unknown>
   if (b.private === true || b.gated === true) return null
   const tags = Array.isArray(b.tags) ? (b.tags as string[]) : []
@@ -231,9 +235,29 @@ function parse(body: unknown): SearchResult[] {
 // the user is scrolling toward.
 const PAGE_SIZE = 50
 
+function parseOwnerQuery(opts: SearchOpts): { owner?: string; listQuery?: string } {
+  const trimmed = opts.query?.trim()
+  if (!trimmed) return {}
+  if (!opts.author) {
+    const match = trimmed.match(/^([^\s/]+)\/([^/]*)$/)
+    if (match) {
+      const owner = match[1]!
+      const rest = match[2]!.trim()
+      return {
+        owner,
+        listQuery: rest ? `${owner} ${rest}` : owner
+      }
+    }
+  }
+  return {
+    listQuery: trimmed.replace(/\//g, " ").replace(/\s+/g, " ").trim() || undefined
+  }
+}
+
 function buildSearchUrl(filterTag: string | null, opts: SearchOpts): string {
   const params = new URLSearchParams()
-  if (opts.query)  params.set("search", opts.query)
+  const { listQuery } = parseOwnerQuery(opts)
+  if (listQuery)   params.set("search", listQuery)
   if (opts.author) params.set("author", opts.author)
   if (filterTag)   params.set("filter", filterTag)
   params.set("sort", sortParam(opts.sort ?? "downloads"))
@@ -286,11 +310,62 @@ function looksLikeRepoId(query: string | undefined): boolean {
 async function queryExactRepo(repo: string): Promise<SearchResult[]> {
   const url = `${API}/${repo}`
   const res = await fetch(url, { headers: hfHeaders() })
-  if (res.status === 404) return []
+  // HF returns 401 (not 404) for unauthenticated requests to nonexistent or
+  // private repo paths like partial prefixes ("unsloth/Q"), and 403 for
+  // forbidden/gated ones. Treat those as a miss so prefix searches still work.
+  if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) return []
   if (res.status === 429) throw new HfSearchRateLimitError(url)
   if (!res.ok) throw new Error(`HF search ${res.status} for ${url}`)
   const parsed = parseOne(await res.json(), "exact-repo")
   return parsed ? [parsed] : []
+}
+
+function withMlxKeyword(query: string | undefined): string {
+  const trimmed = query?.trim() ?? ""
+  if (!trimmed) return "mlx"
+  return MLX_NAME_RE.test(trimmed) ? trimmed : `${trimmed} mlx`
+}
+
+function shouldSearchUntaggedMlx(opts: SearchOpts, filter: SearchFilter): boolean {
+  if (filter !== "mlx" && filter !== "any") return false
+  return Boolean(opts.query?.trim() || opts.author?.trim())
+}
+
+function matchesFilter(result: SearchResult, filter: SearchFilter): boolean {
+  if (filter === "mlx") return result.runtime === "mlx"
+  if (filter === "gguf") return result.runtime === "llama.cpp"
+  return true
+}
+
+function matchesOwner(result: SearchResult, owner: string | undefined): boolean {
+  if (!owner) return true
+  return result.id.toLowerCase().startsWith(`${owner.toLowerCase()}/`)
+}
+
+function buildUntaggedMlxUrl(opts: SearchOpts): string {
+  const { listQuery } = parseOwnerQuery(opts)
+  return buildSearchUrl(null, { ...opts, query: withMlxKeyword(listQuery) })
+}
+
+async function fetchUntaggedMlxPage(url: string): Promise<{ results: SearchResult[]; next?: string }> {
+  try {
+    const page = await fetchPage(url)
+    return {
+      results: page.results.filter(r => r.runtime === "mlx"),
+      next: page.next
+    }
+  } catch {
+    return { results: [], next: undefined }
+  }
+}
+
+async function queryExactRepoForFilter(
+  query: string | undefined,
+  filter: SearchFilter
+): Promise<SearchResult[]> {
+  if (!looksLikeRepoId(query)) return []
+  const exact = await queryExactRepo(query!.trim())
+  return exact.filter(r => matchesFilter(r, filter))
 }
 
 function dedupe(results: SearchResult[]): SearchResult[] {
@@ -304,34 +379,45 @@ function dedupe(results: SearchResult[]): SearchResult[] {
   return out
 }
 
-// Runs one or two API calls depending on the filter, de-dupes, and
-// returns results ordered with the primary sort key descending. For
-// filter="any" the mlx and gguf streams each arrive pre-sorted by the
-// server on their own axis; the client-side sortByKey is what makes
-// the merged result set a true global ordering rather than a
-// round-robin interleave of two independent sorts.
+// Runs runtime-tagged HF Hub queries, plus a name-based MLX fallback when a
+// query or author is set (HF only auto-tags `.gguf` repos; MLX repos use
+// `.safetensors` and may omit the `mlx` tag). For exact `owner/name` queries,
+// fetches the repo directly. Results are deduped and ordered descending on the
+// active sort key.
 export async function searchModels(opts: SearchOpts = {}): Promise<SearchResult[]> {
   const filter = opts.filter ?? "any"
   const sort   = opts.sort   ?? "downloads"
+  const { owner } = parseOwnerQuery(opts)
+  const exactPromise = queryExactRepoForFilter(opts.query, filter)
+  const untaggedMlxPromise = shouldSearchUntaggedMlx(opts, filter)
+    ? fetchUntaggedMlxPage(buildUntaggedMlxUrl(opts)).then(p => p.results)
+    : Promise.resolve([] as SearchResult[])
+
   let merged: SearchResult[]
-  if (filter === "mlx") merged = await queryOne("mlx", opts)
-  else if (filter === "gguf") merged = await queryOne("gguf", opts)
-  else {
-    const extra = looksLikeRepoId(opts.query) ? queryExactRepo(opts.query!.trim()) : Promise.resolve([] as SearchResult[])
-    const [mlx, gguf, exact] = await Promise.all([
+  if (filter === "mlx" || filter === "gguf") {
+    const hasSecondary = looksLikeRepoId(opts.query) || shouldSearchUntaggedMlx(opts, filter)
+    const [primary, untaggedMlx, exact] = await Promise.all([
+      queryOne(filter, opts),
+      untaggedMlxPromise,
+      exactPromise
+    ])
+    const combined = dedupe([...primary, ...untaggedMlx, ...exact]).filter(r => matchesOwner(r, owner))
+    merged = hasSecondary ? sortByKey(sort, combined) : combined
+  } else {
+    const [mlx, gguf, untaggedMlx, exact] = await Promise.all([
       queryOne("mlx", opts),
       queryOne("gguf", opts),
-      extra
+      untaggedMlxPromise,
+      exactPromise
     ])
-    merged = sortByKey(sort, dedupe([...mlx, ...gguf, ...exact]))
+    merged = sortByKey(sort, dedupe([...mlx, ...gguf, ...untaggedMlx, ...exact]).filter(r => matchesOwner(r, owner)))
   }
   if (filter !== "any" && (sort === "size" || sort === "fit")) merged = sortBySize(merged)
   return merged.slice(0, opts.limit ?? 20)
 }
 
 // Opaque cursor passed back to searchModelsPage to fetch the next
-// page. For filter=any we paginate the mlx, gguf, and raw streams
-// independently; any side may exhaust before the others.
+// page. Streams paginate independently; any side may exhaust before the others.
 export interface SearchCursor {
   one?:  string
   mlx?:  string
@@ -347,42 +433,61 @@ export interface SearchPage {
 
 // Fetch one page of results. On the first call, omit `cursor`; the
 // returned cursor (if any) is opaque and should be passed back on the
-// next call. For filter="any" the merged page is globally sorted by
-// the active key across both streams; the caller is still responsible
-// for re-sorting the union across page boundaries (see SearchBrowser).
+// next call. Multi-stream pages are globally sorted by the active key;
+// callers are still responsible for re-sorting across page boundaries
+// (see SearchBrowser).
 export async function searchModelsPage(
   opts: SearchOpts = {},
   cursor?: SearchCursor
 ): Promise<SearchPage> {
   const filter = opts.filter ?? "any"
   const sort   = opts.sort   ?? "downloads"
-  if (filter === "mlx" || filter === "gguf") {
-    const url = cursor?.one ?? buildSearchUrl(filter, opts)
-    const { results, next } = await fetchPage(url)
-    return { results, cursor: next ? { one: next } : undefined }
-  }
-  // filter === "any": paginate mlx and gguf streams independently, then globally sort
-  // the combined page by the active key. On the first page only, if the
-  // query looks like an exact repo id (owner/name), also merge a direct
-  // repo fetch so source-model repos can surface without the heavy raw search.
+  const { owner } = parseOwnerQuery(opts)
   const firstPage = cursor === undefined
-  const mlxUrl  = cursor?.mlx  ?? (cursor ? undefined : buildSearchUrl("mlx", opts))
-  const ggufUrl = cursor?.gguf ?? (cursor ? undefined : buildSearchUrl("gguf", opts))
-  const exact = firstPage && looksLikeRepoId(opts.query)
-    ? queryExactRepo(opts.query!.trim())
+  const exactPromise = firstPage
+    ? queryExactRepoForFilter(opts.query, filter)
     : Promise.resolve([] as SearchResult[])
-  const [mlx, gguf, extra] = await Promise.all([
+  const rawUrl = cursor?.raw ?? (firstPage && shouldSearchUntaggedMlx(opts, filter)
+    ? buildUntaggedMlxUrl(opts)
+    : undefined)
+
+  if (filter === "mlx" || filter === "gguf") {
+    const oneUrl = cursor?.one ?? (firstPage ? buildSearchUrl(filter, opts) : undefined)
+    const hasSecondary = Boolean(rawUrl) || (firstPage && looksLikeRepoId(opts.query))
+    const [primary, raw, exact] = await Promise.all([
+      oneUrl ? fetchPage(oneUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+      rawUrl ? fetchUntaggedMlxPage(rawUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+      exactPromise
+    ])
+    const combined = dedupe([...primary.results, ...raw.results, ...exact]).filter(r => matchesOwner(r, owner))
+    const results = hasSecondary ? sortByKey(sort, combined) : combined
+    const next: SearchCursor = {}
+    if (primary.next) next.one = primary.next
+    if (raw.next) next.raw = raw.next
+    return {
+      results,
+      cursor: (next.one || next.raw) ? next : undefined
+    }
+  }
+
+  // filter === "any": paginate mlx, gguf, and optional untagged-mlx streams
+  // independently, then globally sort the combined page by the active key.
+  const mlxUrl  = cursor?.mlx  ?? (firstPage ? buildSearchUrl("mlx", opts) : undefined)
+  const ggufUrl = cursor?.gguf ?? (firstPage ? buildSearchUrl("gguf", opts) : undefined)
+  const [mlx, gguf, raw, extra] = await Promise.all([
     mlxUrl ? fetchPage(mlxUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
     ggufUrl ? fetchPage(ggufUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
-    exact
+    rawUrl ? fetchUntaggedMlxPage(rawUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+    exactPromise
   ])
-  const merged = sortByKey(sort, dedupe([...mlx.results, ...gguf.results, ...extra]))
+  const merged = sortByKey(sort, dedupe([...mlx.results, ...gguf.results, ...raw.results, ...extra]).filter(r => matchesOwner(r, owner)))
   const next: SearchCursor = {}
   if (mlx.next) next.mlx = mlx.next
   if (gguf.next) next.gguf = gguf.next
+  if (raw.next) next.raw = raw.next
   return {
     results: merged,
-    cursor: (next.mlx || next.gguf) ? next : undefined
+    cursor: (next.mlx || next.gguf || next.raw) ? next : undefined
   }
 }
 

@@ -361,7 +361,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
         // for single-filter + sort=size the server uses popularity so
         // we re-order client-side here. Other single-filter sorts come
         // back server-sorted and pass through unchanged.
-        const needsSort = filter === "any" || sort === "size" || sort === "fit"
+        const needsSort = filter === "any" || (filter === "mlx" && Boolean(query.trim())) || sort === "size" || sort === "fit"
         const ordered = sort === "fit"
           ? sortByFit(p.results, machine)
           : needsSort ? sortByKey(sort, p.results) : p.results
@@ -404,7 +404,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
         }
         setResults(prev => {
           const merged = prev.concat(fresh)
-          const needsSort = filter === "any" || sort === "size" || sort === "fit"
+          const needsSort = filter === "any" || (filter === "mlx" && Boolean(query.trim())) || sort === "size" || sort === "fit"
           if (sort === "fit") return sortByFit(merged, machine, selectionHintsById)
           return needsSort ? sortByKey(sort, merged) : merged
         })
