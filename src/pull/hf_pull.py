@@ -10,6 +10,7 @@
 # huggingface_hub goes to stderr and the parent surfaces it as log
 # lines. Exit 0 on success, 1 on download error, 2 on import error.
 import json
+import os
 import sys
 
 
@@ -108,7 +109,7 @@ def main():
     # writing into local_dir directly. This avoids needing a separate
     # code path for hf_hub_download and keeps the tqdm_class wiring
     # uniform.
-    if one_file:
+    if one_file and not allow_patterns:
         allow_patterns = [one_file]
 
     try:
@@ -123,6 +124,9 @@ def main():
             kwargs["local_dir"] = local_dir
         if allow_patterns:
             kwargs["allow_patterns"] = allow_patterns
+        token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+        if token:
+            kwargs["token"] = token
         path = snapshot_download(**kwargs)
         emit(type="done", path=path)
     except KeyboardInterrupt:

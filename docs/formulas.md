@@ -44,7 +44,7 @@ athanor formulas delete my-reasoning-profile
 
 ## Built-in Formula Library
 
-Athanor ships with 7 built-in formulas:
+Athanor ships with 8 built-in formulas:
 
 | Formula | Description | Key Settings |
 |---|---|---|
@@ -55,6 +55,7 @@ Athanor ships with 7 built-in formulas:
 | `thinking` | Reasoning model sampling | `temp: 1.0`, `topP: 0.95`, `topK: 20` |
 | `instruct` | Standard instruction following | `temp: 0.7`, `topP: 0.80`, `presencePenalty: 1.5` |
 | `mtp` | Speculative decoding via Multi-Token Prediction | `spec-type=draft-mtp`, Metal draft layer offloading |
+| `ssd-offload` | Lazy mmap SSD offloading for Engram / PLE models | `load-mode=mmap`, `lazy-mode=on`, `override-tensor=per_layer_token_embd=CPU` |
 
 User-defined formulas saved to `~/.athanor/formulas.json` override built-in formulas sharing the same name.
 
@@ -103,6 +104,12 @@ athanor formula qwen-27b apply q8-kv
 - `cache-type-v` / `cacheTypeV` / `ctv`: KV cache value data type (`f16`, `q8_0`, `q4_0`, etc.)
 - `cache-ram` / `cacheRam` / `cram`: Maximum prompt cache memory in MiB (`llama.cpp` defaults to 8192; 2048–4096 is recommended on 36 GB Macs to avoid swap thrashing)
 - `flash-attn` / `flashAttn` / `fa`: Flash Attention mode (`on`, `off`, `auto`). **Required** when using quantized KV cache in `llama.cpp`.
+- `engram-offload` / `engramOffload`: Lazy mmap SSD offload mode for Engram / per-layer embedding models like Qwen 4 (`auto`, `enabled`, `disabled`; default `auto`).
+- `load-mode` / `loadMode` / `lm`: Model loading mode (`auto`, `mmap`, `none`).
+- `lazy-mode` / `lazyMode` / `lzm`: On-demand tensor loading for Engram / PLE tables (`on`, `off`, `auto`).
+- `override-tensor` / `overrideTensor` / `ot`: Tensor buffer override pattern (e.g. `per_layer_token_embd=CPU`).
+- `ple` / `ple-file` / `pleFile`: External Per-Layer Embedding / Engram GGUF sidecar path.
+- `mmproj` / `mmproj-file`: Multimodal projector path, `auto` (use detected sibling `mmproj*.gguf`), or `off` (`--no-mmproj`).
 
 ---
 

@@ -5,6 +5,7 @@ import type { SearchSelectionHint } from "./hf.js"
 
 const CACHE_DIR = path.join(PATHS.base, "cache")
 const REPO_HINTS_PATH = path.join(CACHE_DIR, "search-repo-hints.json")
+const CACHE_VERSION = 2
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
 interface CachedHintEntry {
@@ -13,7 +14,7 @@ interface CachedHintEntry {
 }
 
 interface RepoHintCacheFile {
-  version: 1
+  version: number
   repos: Record<string, CachedHintEntry>
 }
 
@@ -25,14 +26,20 @@ function atomicWrite(filepath: string, data: string): void {
 
 function loadCacheFile(): RepoHintCacheFile {
   try {
-    if (!fs.existsSync(REPO_HINTS_PATH)) return { version: 1, repos: {} }
+    if (!fs.existsSync(REPO_HINTS_PATH)) return { version: CACHE_VERSION, repos: {} }
     const raw = JSON.parse(fs.readFileSync(REPO_HINTS_PATH, "utf8")) as Partial<RepoHintCacheFile>
-    if (!raw || typeof raw !== "object" || !raw.repos || typeof raw.repos !== "object") {
-      return { version: 1, repos: {} }
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      raw.version !== CACHE_VERSION ||
+      !raw.repos ||
+      typeof raw.repos !== "object"
+    ) {
+      return { version: CACHE_VERSION, repos: {} }
     }
-    return { version: 1, repos: raw.repos }
+    return { version: CACHE_VERSION, repos: raw.repos }
   } catch {
-    return { version: 1, repos: {} }
+    return { version: CACHE_VERSION, repos: {} }
   }
 }
 

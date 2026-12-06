@@ -60,6 +60,17 @@ export const BUILTIN_FORMULAS: Formula[] = [
     description: "Multi-Token Prediction speculative decoding (requires an MTP-capable GGUF model).",
     llama: { specType: "draft-mtp", specDraftNgl: 999 },
     source: "builtin"
+  },
+  {
+    name: "ssd-offload",
+    description: "Lazy mmap SSD offloading for Engram / per-layer embedding models (e.g. Qwen 4).",
+    llama: {
+      loadMode: "mmap",
+      lazyMode: "on",
+      overrideTensor: "per_layer_token_embd=CPU",
+      engramOffload: "enabled"
+    },
+    source: "builtin"
   }
 ]
 

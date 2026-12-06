@@ -166,5 +166,35 @@ describe("pull registry materialization", () => {
     await expect(mod.pull({ repo: "author/Multi-GGUF" }))
       .rejects.toThrow(/Multiple GGUF files in author\/Multi-GGUF; specify --file <name\.gguf>\. Available: model-q4\.gguf, model-q8\.gguf/)
   })
+
+  it("pulls all sibling shards for split GGUFs and optional mmproj when requested", async () => {
+    vi.doMock("./api.js", () => ({
+      fetchRepoInfo: vi.fn(async () => ({ id: "unsloth/Qwen4-35B-A3B-GGUF" })),
+      inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
+      listGgufFiles: vi.fn(() => [
+        { rfilename: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" },
+        { rfilename: "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf" },
+        { rfilename: "mmproj-BF16.gguf" }
+      ])
+    }))
+    const runHfDownload = vi.fn(async () => "/cache/llama/unsloth--Qwen4-35B-A3B-GGUF")
+    vi.doMock("./download.js", () => ({
+      runHfDownload,
+      resolveMlxSnapshot: vi.fn()
+    }))
+
+    const mod = await import("./hf.js")
+    const pulled = await mod.pull({ repo: "unsloth/Qwen4-35B-A3B-GGUF", mmproj: true })
+
+    expect(pulled.entry.id).toBe("unsloth/Qwen4-35B-A3B-GGUF:Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
+    expect(runHfDownload).toHaveBeenCalledWith(expect.objectContaining({
+      file: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      allowPatterns: [
+        "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "mmproj-BF16.gguf"
+      ]
+    }))
+  })
 })
 

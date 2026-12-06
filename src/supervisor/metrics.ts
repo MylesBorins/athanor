@@ -154,8 +154,8 @@ export function _resetMetricsState(): void {
 // llama-server emits a timing block per request. We match only the decode
 // phase ("eval time"), not the prefill ("prompt eval time"). The wording
 // of the rate field varies by version: "tokens per second", "tok/s", etc.
-const RE_LLAMA = /(?:^|\n)[ \t]*eval time[ \t]*=[ \t]*([\d.]+)[ \t]*ms[ \t]*\/[ \t]*(\d+)[ \t]*tokens[^\n]*?([\d.]+)[ \t]*(?:tokens per second|tokens?\/sec|tok\/sec|tok\/s)/gi
-const RE_LLAMA_NEW = /n_decoded\s*=\s*(\d+),\s*tg\s*=\s*([\d.]+)\s*(?:t\/s|tok\/s|tokens?\/sec|tok\/sec)/gi
+const RE_LLAMA = /(?:^|\n|\||:)[ \t]*eval time[ \t]*=[ \t]*([\d.]+)[ \t]*ms[ \t]*\/[ \t]*(\d+)[ \t]*tokens[^\n]*?([\d.]+)[ \t]*(?:tokens per second|tokens?\/sec|tok\/sec|tok\/s)/gi
+const RE_LLAMA_NEW = /(?:n_decoded|n_gen)\s*=\s*(\d+),\s*tg\s*=\s*([\d.]+)\s*(?:t\/s|tok\/s|tokens?\/sec|tok\/sec)/gi
 
 // mlx_lm and mlx_vlm print a single-line summary, but the prefix and token
 // wording vary by version. Accept the common "Generation:" line as well as

@@ -216,6 +216,52 @@ describe("LlamaAdapter", () => {
     expect(jinjaCount).toBe(1)
   })
 
+  it("auto-enables Engram SSD offload flags and MTP draft depth 2 when model has engram + mtp capabilities", () => {
+    const entry = llamaEntry({
+      path: "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      capabilities: ["engram", "mtp"]
+    })
+    const { args } = adapter.buildCommand(entry, { ...llama, engramOffload: "auto", speculativeMode: "auto" })
+    expect(args[args.indexOf("--load-mode") + 1]).toBe("mmap")
+    expect(args[args.indexOf("--lazy-mode") + 1]).toBe("on")
+    expect(args[args.indexOf("-ot") + 1]).toBe("per_layer_token_embd=CPU")
+    expect(args[args.indexOf("--spec-type") + 1]).toBe("draft-mtp")
+    expect(args[args.indexOf("--spec-draft-n-max") + 1]).toBe("2")
+  })
+
+  it("emits --reasoning off when reasoningEffort is set to off", () => {
+    const entry = llamaEntry({ path: "/models/Qwen4.gguf" })
+    const { args } = adapter.buildCommand(entry, { ...llama, reasoningEffort: "off" })
+    expect(args).toContain("--jinja")
+    expect(args[args.indexOf("--reasoning") + 1]).toBe("off")
+    expect(args).not.toContain("--reasoning-effort")
+  })
+
+  it("does not emit Engram offload flags when engramOffload is disabled", () => {
+    const entry = llamaEntry({
+      path: "/models/Qwen4.gguf",
+      capabilities: ["engram"]
+    })
+    const { args } = adapter.buildCommand(entry, { ...llama, engramOffload: "disabled" })
+    expect(args).not.toContain("--load-mode")
+    expect(args).not.toContain("--lazy-mode")
+    expect(args).not.toContain("-ot")
+  })
+
+  it("emits explicit --ple and --mmproj / --no-mmproj flags", () => {
+    const entry = llamaEntry({
+      path: "/models/Qwen4.gguf",
+      mmprojPath: "/models/mmproj-BF16.gguf"
+    })
+    const autoMmproj = adapter.buildCommand(entry, { ...llama, pleFile: "/models/engram.gguf" })
+    expect(autoMmproj.args[autoMmproj.args.indexOf("--ple") + 1]).toBe("/models/engram.gguf")
+    expect(autoMmproj.args[autoMmproj.args.indexOf("--mmproj") + 1]).toBe("/models/mmproj-BF16.gguf")
+
+    const disabledMmproj = adapter.buildCommand(entry, { ...llama, mmproj: "off" })
+    expect(disabledMmproj.args).toContain("--no-mmproj")
+    expect(disabledMmproj.args).not.toContain("--mmproj")
+  })
+
   it("returns the llama.cpp health url", () => {
     expect(adapter.healthUrl(9000)).toBe("http://127.0.0.1:9000/health")
   })

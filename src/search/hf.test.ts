@@ -176,16 +176,26 @@ describe("searchModels", () => {
     expect(u).toContain("expand%5B%5D=lastModified")
     expect(u).toContain("expand%5B%5D=tags")
     expect(u).toContain("expand%5B%5D=pipeline_tag")
+    expect(u).not.toContain("expand%5B%5D=usedStorage")
   })
 
-  it("derives sizeBytes from safetensors.parameters (MLX)", async () => {
-    mockFetch(() => [{
-      id: "mlx-community/Q",
-      tags: ["mlx"],
-      safetensors: { parameters: { BF16: 1_000_000_000, U32: 500_000_000 }, total: 9_000_000_000 }
-    }])
+  it("derives sizeBytes from safetensors.parameters (MLX) for both packed and unpacked U32 counts", async () => {
+    mockFetch(() => [
+      {
+        id: "mlx-community/Q",
+        tags: ["mlx"],
+        safetensors: { parameters: { BF16: 1_000_000_000, U32: 500_000_000 }, total: 9_000_000_000 }
+      },
+      {
+        id: "unsloth/Qwen4-35B-A3B-MLX-4bit",
+        tags: ["mlx", "4-bit"],
+        safetensors: { parameters: { U32: 55_495_313_152, BF16: 469_260_144 }, total: 55_964_571_376 }
+      }
+    ])
     const r = await searchModels({ filter: "mlx" })
-    expect(r[0].sizeBytes).toBe(4_000_000_000)
+    expect(r.find(x => x.id === "mlx-community/Q")?.sizeBytes).toBe(4_000_000_000)
+    // Logical 4-bit params: 55.495B * 0.5 + 0.469B * 2 ≈ 28.69 GB (not 222 GB)
+    expect(r.find(x => x.id === "unsloth/Qwen4-35B-A3B-MLX-4bit")?.sizeBytes).toBe(28_686_176_864)
   })
 
   it("derives sizeBytes from gguf.totalFileSize (llama.cpp)", async () => {
@@ -513,12 +523,12 @@ describe("enrichSelectionHint", () => {
     expect(hint).toEqual({ runtime: "mlx" })
   })
 
-  it("handles empty GGUF candidates and filters mmproj and shards", async () => {
+  it("handles empty GGUF candidates and filters mmproj and incomplete shards, while grouping complete split GGUFs", async () => {
     vi.doMock("../pull/api.js", () => ({
       fetchRepoInfo: vi.fn(async () => ({
         id: "owner/sharded-repo",
         siblings: [
-          { rfilename: "model-00001-of-00002.gguf", size: 4_000_000_000 },
+          { rfilename: "incomplete-00001-of-00002.gguf", size: 4_000_000_000 },
           { rfilename: "mmproj-model.gguf", size: 500_000_000 }
         ]
       })),
@@ -528,6 +538,30 @@ describe("enrichSelectionHint", () => {
     const hint = await mod.enrichSelectionHint({ id: "owner/sharded-repo", runtime: "llama.cpp", tags: ["gguf"] })
     expect(hint.defaultFile).toBeUndefined()
     expect(hint.ggufCandidates).toEqual([])
+
+    vi.resetModules()
+    vi.doMock("../pull/api.js", () => ({
+      fetchRepoInfo: vi.fn(async () => ({
+        id: "unsloth/Qwen4-35B-A3B-GGUF",
+        siblings: [
+          { rfilename: "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", size: 1_700_000_000 },
+          { rfilename: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" },
+          { rfilename: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf" },
+          { rfilename: "mmproj-BF16.gguf", size: 900_000_000 }
+        ]
+      })),
+      fetchRepoTree: vi.fn(async () => [
+        { path: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", type: "file", lfs: { size: 22_000_000_000 } },
+        { path: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", type: "file", lfs: { size: 12_000_000_000 } }
+      ])
+    }))
+    const mod2 = await import("./hf.js")
+    const splitHint = await mod2.enrichSelectionHint({ id: "unsloth/Qwen4-35B-A3B-GGUF", runtime: "llama.cpp", tags: ["gguf"] })
+    expect(splitHint.defaultFile).toBe("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
+    expect(splitHint.defaultFileSizeBytes).toBe(34_000_000_000)
+    expect(splitHint.ggufCandidates).toEqual([
+      { name: "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", sizeBytes: 34_000_000_000 }
+    ])
   })
 
   it("ranks quantizations across Q5_K_M, Q8_0, IQ4, IQ3, IQ2, and tie-breaks by size", async () => {

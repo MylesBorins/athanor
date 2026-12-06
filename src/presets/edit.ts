@@ -40,6 +40,26 @@ function cacheType(raw: string): string {
   return val
 }
 
+function loadMode(raw: string): string {
+  const val = raw.toLowerCase().trim()
+  if (val === "auto" || val === "mmap" || val === "none") return val
+  throw new Error(`expected auto, mmap, or none, got "${raw}"`)
+}
+
+function lazyMode(raw: string): string {
+  const val = raw.toLowerCase().trim()
+  if (val === "on" || val === "true" || val === "1" || val === "enabled") return "on"
+  if (val === "off" || val === "false" || val === "0" || val === "disabled") return "off"
+  if (val === "auto") return "auto"
+  throw new Error(`expected on, off, or auto, got "${raw}"`)
+}
+
+function triStateMode(raw: string): string {
+  const val = raw.toLowerCase().trim()
+  if (val === "auto" || val === "enabled" || val === "disabled") return val
+  throw new Error("expected auto, enabled, or disabled")
+}
+
 function flashAttn(raw: string): string {
   const val = raw.toLowerCase().trim()
   if (val === "on" || val === "true" || val === "1" || val === "enabled") return "on"
@@ -182,6 +202,24 @@ const KEYS: KeySpec[] = [
   { runtime: "llama.cpp", jsonName: "flashAttn", type: "string",
     aliases: ["flashAttn", "flash-attn", "fa"],
     parse: flashAttn, help: "llama: Flash Attention use (on, off, auto)" },
+  { runtime: "llama.cpp", jsonName: "loadMode", type: "string",
+    aliases: ["loadMode", "load-mode", "lm"],
+    parse: loadMode, help: "llama: model loading mode (auto, mmap, none)" },
+  { runtime: "llama.cpp", jsonName: "lazyMode", type: "string",
+    aliases: ["lazyMode", "lazy-mode", "lzm"],
+    parse: lazyMode, help: "llama: lazy tensor reading for Engram/PLE tables (on, off, auto)" },
+  { runtime: "llama.cpp", jsonName: "overrideTensor", type: "string",
+    aliases: ["overrideTensor", "override-tensor", "ot"],
+    parse: str, help: "llama: tensor buffer override pattern (e.g. per_layer_token_embd=CPU)" },
+  { runtime: "llama.cpp", jsonName: "pleFile", type: "string",
+    aliases: ["pleFile", "ple-file", "ple"],
+    parse: str, help: "llama: path to external Per-Layer Embedding / Engram GGUF file" },
+  { runtime: "llama.cpp", jsonName: "mmproj", type: "string",
+    aliases: ["mmproj", "mmproj-file"],
+    parse: str, help: "llama: multimodal projector path, 'auto' (use detected sibling), or 'off'" },
+  { runtime: "llama.cpp", jsonName: "engramOffload", type: "string",
+    aliases: ["engramOffload", "engram-offload"],
+    parse: triStateMode, help: "llama: Engram/PLE SSD mmap offload mode (auto, enabled, disabled)" },
   { runtime: "llama.cpp", jsonName: "specDraftCacheTypeK", type: "string",
     aliases: ["specDraftCacheTypeK", "spec-draft-type-k", "cache-type-k-draft", "ctkd"],
     parse: cacheType, help: "llama: KV cache key data type for draft model" },

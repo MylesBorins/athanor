@@ -6,6 +6,7 @@ import type { LlamaConfig, MlxConfig } from "../types/index.js"
 import { loadConfig } from "../config/index.js"
 import { listModels } from "../registry/index.js"
 import { mergedConfigFor, runtimeModelId } from "../adapters/index.js"
+import { resolveMmprojPath } from "../adapters/llama.js"
 import { piDisplayNameFor } from "../registry/display.js"
 
 // pi-agent stores both models and settings under ~/.pi/agent/.
@@ -127,9 +128,14 @@ function compatForRuntime(runtime: RuntimeType, hasReasoningSupport: boolean = f
 }
 
 function inputForEntry(entry: ModelEntry): Array<"text" | "image"> {
-  return entry.runtime === "mlx" && entry.mlxFlavor === "vlm"
-    ? ["text", "image"]
-    : ["text"]
+  if (entry.runtime === "mlx" && entry.mlxFlavor === "vlm") {
+    return ["text", "image"]
+  }
+  if (entry.runtime === "llama.cpp") {
+    const merged = mergedConfigFor(entry) as LlamaConfig
+    if (resolveMmprojPath(entry, merged)) return ["text", "image"]
+  }
+  return ["text"]
 }
 
 function providerFor(entry: ModelEntry, instance?: ActiveInstance): PiProviderConfig {

@@ -61,12 +61,12 @@ export function clearTelemetryHistory(): void {
 const RE_LLAMA_PROMPT = /prompt eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*(\d+)\s*tokens.*?([\d.]+)\s*(?:tokens per second|tokens?\/sec|tok\/sec|tok\/s)/i
 const RE_LLAMA_PROMPT_NEW = /prompt processing,\s*n_tokens\s*=\s*(\d+),\s*progress\s*=\s*[\d.]+, t\s*=\s*([\d.]+)\s*s\s*\/\s*([\d.]+)\s*(?:tokens per second|tok\/s|t\/s|tokens?\/sec|tok\/sec)/i
 
-const RE_LLAMA_GEN = /eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*(\d+)\s*tokens.*?([\d.]+)\s*(?:tokens per second|tokens?\/sec|tok\/sec|tok\/s)/i
-const RE_LLAMA_GEN_NEW = /n_decoded\s*=\s*(\d+),\s*tg\s*=\s*([\d.]+)\s*(?:t\/s|tok\/s|tokens?\/sec|tok\/sec)/i
+const RE_LLAMA_GEN = /(?:^|\n|\||:)[ \t]*eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*(\d+)\s*tokens[^\n]*?([\d.]+)\s*(?:tokens per second|tokens?\/sec|tok\/sec|tok\/s)/i
+const RE_LLAMA_GEN_NEW = /(?:n_decoded|n_gen)\s*=\s*(\d+),\s*tg\s*=\s*([\d.]+)\s*(?:t\/s|tok\/s|tokens?\/sec|tok\/sec)/i
 
-const RE_LLAMA_SPEC = /(?:spec acceptance|draft accept|speculative acceptance|accept rate)\s*(?:=|:)\s*([\d.]+)%/i
+const RE_LLAMA_SPEC = /(?:spec acceptance|draft accept(?:ance)?|speculative acceptance|accept rate)\s*(?:=|:)\s*([\d.]+)(%?)/i
 const RE_LLAMA_SPEC_BRANCH = /speculative branch:\s*drafted\s*=\s*(\d+)\s*tokens,\s*accepted\s*=\s*(\d+)\s*tokens\s*\(\s*([\d.]+)%\s*\)/i
-const RE_LLAMA_MEAN_DRAFT = /(?:mean draft length|average draft length|draft length|mean draft)\s*(?:=|:)?\s*([\d.]+)/i
+const RE_LLAMA_MEAN_DRAFT = /(?:mean draft length|average draft length|draft length|mean draft|mean len)\s*(?:=|:)?\s*([\d.]+)/i
 
 const RE_MLX_GEN = /(?:Generation:|generated\s+)(?:[^\n]*?\b)?(\d+)[ \t]*tokens?[^\n]*?([\d.]+)[ \t]*(?:tokens[- _]per[- _]sec(?:ond)?|tokens?\/sec|tok\/sec|tok\/s)/i
 const RE_MLX_COMPILE = /(?:compile|compilation|compiler compile) time\s*(?:=|:)?\s*([\d.]+)\s*ms/i
@@ -109,23 +109,23 @@ export function parseLogTelemetry(logContent: string): ParsedLogStats {
     }
   }
 
-  // Llama.cpp token generation timings
+  // Llama.cpp token generation timings — pick whichever format appeared last
   const llamaGenMatch = lastMatch(RE_LLAMA_GEN, logContent)
-  if (llamaGenMatch) {
+  const llamaGenMatchNew = lastMatch(RE_LLAMA_GEN_NEW, logContent)
+  if (llamaGenMatch && (!llamaGenMatchNew || llamaGenMatch.index >= llamaGenMatchNew.index)) {
     stats.generatedTokens = Number(llamaGenMatch[2])
     stats.generationThroughput = Number(llamaGenMatch[3])
-  } else {
-    const llamaGenMatchNew = lastMatch(RE_LLAMA_GEN_NEW, logContent)
-    if (llamaGenMatchNew) {
-      stats.generatedTokens = Number(llamaGenMatchNew[1])
-      stats.generationThroughput = Number(llamaGenMatchNew[2])
-    }
+  } else if (llamaGenMatchNew) {
+    stats.generatedTokens = Number(llamaGenMatchNew[1])
+    stats.generationThroughput = Number(llamaGenMatchNew[2])
   }
 
   // Llama.cpp speculative decoding acceptance
   const llamaSpecMatch = lastMatch(RE_LLAMA_SPEC, logContent)
   if (llamaSpecMatch) {
-    stats.speculativeAcceptanceRate = Number(llamaSpecMatch[1])
+    const raw = Number(llamaSpecMatch[1])
+    const isPct = llamaSpecMatch[2] === "%"
+    stats.speculativeAcceptanceRate = !isPct && raw <= 1 ? Number((raw * 100).toFixed(2)) : raw
   } else {
     const specBranchMatch = lastMatch(RE_LLAMA_SPEC_BRANCH, logContent)
     if (specBranchMatch) {

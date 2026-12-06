@@ -135,5 +135,18 @@ describe("MlxAdapter", () => {
     expect(args).toContain("--prompt-cache-bytes")
     expect(args[args.indexOf("--prompt-cache-bytes") + 1]).toBe("1048576")
   })
+
+  it("emits --chat-template-args when reasoningEffort is configured", () => {
+    const entry = mlxEntry({ port: 8090 })
+    const low = adapter.buildCommand(entry, { ...mlx, reasoningEffort: "low" })
+    expect(low.args[low.args.indexOf("--chat-template-args") + 1]).toBe(
+      JSON.stringify({ reasoning_effort: "low" })
+    )
+
+    const off = adapter.buildCommand(entry, { ...mlx, reasoningEffort: "off" })
+    expect(off.args[off.args.indexOf("--chat-template-args") + 1]).toBe(
+      JSON.stringify({ enable_thinking: false })
+    )
+  })
 })
 

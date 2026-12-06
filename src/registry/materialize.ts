@@ -5,6 +5,7 @@ import {
   detectGgufMetadata,
   detectMlxCapabilities,
   detectMlxMetadata,
+  detectReasoningEffort,
   snapshotSizeBytes
 } from "../discovery/scanner.js"
 import {
@@ -33,6 +34,7 @@ export interface RegistryMaterializeInput {
   mlxCapabilities?: ModelEntry["mlxCapabilities"]
   capabilities?: ModelEntry["capabilities"]
   reasoningEffort?: ModelEntry["reasoningEffort"]
+  mmprojPath?: ModelEntry["mmprojPath"]
   architectureFamily?: ModelEntry["architectureFamily"]
   trainedContextLength?: ModelEntry["trainedContextLength"]
   quantization?: ModelEntry["quantization"]
@@ -56,6 +58,7 @@ export function discoveredToMaterializeInput(d: DiscoveredModel): RegistryMateri
     mlxCapabilities: d.runtime === "mlx" ? d.mlxCapabilities : undefined,
     capabilities: d.capabilities,
     reasoningEffort: d.reasoningEffort,
+    mmprojPath: d.mmprojPath,
     architectureFamily: d.architectureFamily,
     trainedContextLength: d.trainedContextLength,
     quantization: d.quantization,
@@ -95,8 +98,13 @@ export function pullToMaterializeInput(
   const name = sourceAwareName(runtime, source, file ? path.basename(file, ".gguf") : repo)
 
   if (runtime === "mlx") {
-    const meta = detectMlxMetadata(resolvedPath, repo.split("/").pop() ?? repo)
+    const repoTail = repo.split("/").pop() ?? repo
+    const meta = detectMlxMetadata(resolvedPath, repoTail)
     const caps = mlxCapabilities ?? detectMlxCapabilities(resolvedPath)
+    const capabilities: NonNullable<ModelEntry["capabilities"]> = []
+    if (caps.includes("vlm")) capabilities.push("vlm")
+    const reasoningEffort = detectReasoningEffort(resolvedPath, repoTail)
+    if (reasoningEffort) capabilities.push("reasoning_effort")
     return {
       id: file ? `${repo}:${file}` : repo,
       name,
@@ -105,7 +113,8 @@ export function pullToMaterializeInput(
       source,
       sizeBytes: extraMetadata?.sizeBytes ?? snapshotSizeBytes(resolvedPath),
       mlxCapabilities: caps.length > 0 ? caps : undefined,
-      capabilities: caps.includes("vlm") ? ["vlm"] : [],
+      capabilities,
+      reasoningEffort,
       architectureFamily: meta.architectureFamily,
       trainedContextLength: meta.trainedContextLength,
       quantization: meta.quantization,
@@ -113,6 +122,9 @@ export function pullToMaterializeInput(
       isMoe: meta.isMoe,
       activeParams: meta.activeParams,
       metadataSource: meta.metadataSource,
+      headCount: meta.headCount,
+      kvHeadCount: meta.kvHeadCount,
+      gqaRatio: meta.gqaRatio,
       ...extraMetadata
     }
   }
@@ -132,8 +144,15 @@ export function pullToMaterializeInput(
     capabilities: ggufMeta.capabilities,
     reasoningEffort: ggufMeta.reasoningEffort,
     architectureFamily: ggufMeta.architectureFamily,
+    trainedContextLength: ggufMeta.trainedContextLength,
     quantization: ggufMeta.quantization,
+    paramCount: ggufMeta.paramCount,
+    isMoe: ggufMeta.isMoe,
+    activeParams: ggufMeta.activeParams,
     metadataSource: ggufMeta.metadataSource,
+    headCount: ggufMeta.headCount,
+    kvHeadCount: ggufMeta.kvHeadCount,
+    gqaRatio: ggufMeta.gqaRatio,
     ...extraMetadata
   }
 }
@@ -197,6 +216,7 @@ export function materializeRegistryEntry(input: RegistryMaterializeInput): Regis
       ? { capabilities: input.capabilities }
       : {}),
     ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+    ...(input.mmprojPath ? { mmprojPath: input.mmprojPath } : {}),
     ...(input.architectureFamily ? { architectureFamily: input.architectureFamily } : {}),
     ...(input.trainedContextLength ? { trainedContextLength: input.trainedContextLength } : {}),
     ...(input.quantization ? { quantization: input.quantization } : {}),
@@ -264,6 +284,12 @@ function updateExistingEntry(existing: ModelEntry, input: RegistryMaterializeInp
   if (!reasoningEffortEqual(existing.reasoningEffort, input.reasoningEffort)) {
     if (input.reasoningEffort) existing.reasoningEffort = input.reasoningEffort
     else delete existing.reasoningEffort
+    changed = true
+  }
+
+  if (existing.mmprojPath !== input.mmprojPath) {
+    if (input.mmprojPath) existing.mmprojPath = input.mmprojPath
+    else delete existing.mmprojPath
     changed = true
   }
 

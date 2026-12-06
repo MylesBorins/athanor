@@ -45,7 +45,7 @@ function usage(): void {
     ["stop",       "[<id|slug>|--all]",              "stop one or all"],
     ["restart",    "<id|slug>",                      ""],
     ["logs",       "<id|slug> [-n N]",               "tail N lines (default 200)"],
-    ["pull",       "<repo> [--file F] [--revision R]", ""],
+    ["pull",       "<repo> [--file F] [--revision R] [--mmproj]", ""],
     ["search",     "[q] [--mlx|--gguf] [--author A] [--sort S] [--limit N]", "find models on HuggingFace"],
     ["trending",   "[--mlx|--gguf] [--limit N]",     "top trending MLX/GGUF models"],
     ["formula",    "<slug> show|set k=v...|unset k...|clear|apply <name>|save <name>", "tune a model formula"],
@@ -113,7 +113,12 @@ export async function runCli(argv: string[]): Promise<boolean> {
       const repo = required(rest[0], "repo")
       const file = getFlag(rest, "--file")
       const revision = getFlag(rest, "--revision")
-      await cmdPull(repo, file, revision); return true
+      if (rest.includes("--mmproj")) {
+        await cmdPull(repo, file, revision, true)
+      } else {
+        await cmdPull(repo, file, revision)
+      }
+      return true
     }
     case "search":
       await cmdSearch(parseSearchOpts(rest)); return true

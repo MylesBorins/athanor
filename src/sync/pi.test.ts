@@ -513,4 +513,50 @@ describe("pi sync", () => {
     expect(Object.keys(written.providers).sort())
       .toEqual([ATHANOR_LLAMA_PROVIDER, "openai"])
   })
+
+  it("advertises image input for llama.cpp models with an active mmproj and suppresses it when mmproj=off", async () => {
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 40879 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [
+        {
+          id: "unsloth/Qwen4-35B-A3B-GGUF:qwen4-00001-of-00002.gguf",
+          slug: "qwen4",
+          path: "/m/qwen4-00001-of-00002.gguf",
+          mmprojPath: "/m/mmproj-BF16.gguf",
+          runtime: "llama.cpp",
+          source: { type: "hf", repo: "unsloth/Qwen4-35B-A3B-GGUF", file: "qwen4-00001-of-00002.gguf" },
+          port: 8082,
+          publish: true,
+          addedAt: 0
+        },
+        {
+          id: "unsloth/Qwen4-no-vision:qwen4.gguf",
+          slug: "qwen4-text",
+          path: "/m/qwen4.gguf",
+          mmprojPath: "/m/mmproj-BF16.gguf",
+          formula: { runtime: "llama.cpp", llama: { mmproj: "off" } },
+          runtime: "llama.cpp",
+          source: { type: "hf", repo: "unsloth/Qwen4-no-vision", file: "qwen4.gguf" },
+          port: 8083,
+          publish: true,
+          addedAt: 0
+        }
+      ]
+    }))
+    const { syncPi, ATHANOR_LLAMA_PROVIDER } = await import("./pi.js")
+    syncPi({ instances: [] })
+    const written = JSON.parse(fs.readFileSync(PI_MODELS, "utf8"))
+    const models = written.providers[ATHANOR_LLAMA_PROVIDER].models as Array<{ id: string; input: string[] }>
+    expect(models.find(m => m.id.includes("Qwen4-35B-A3B"))?.input).toEqual(["text", "image"])
+    expect(models.find(m => m.id.includes("Qwen4-no-vision"))?.input).toEqual(["text"])
+  })
 })

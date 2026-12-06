@@ -80,6 +80,10 @@ export type LlamaCacheType =
 
 export type LlamaFlashAttn = "on" | "off" | "auto"
 
+export type LlamaLoadMode = "auto" | "mmap" | "none"
+
+export type LlamaLazyMode = "on" | "off" | "auto"
+
 export interface LlamaConfig {
   nGpuLayers: number
   ctxSize: number
@@ -98,6 +102,12 @@ export interface LlamaConfig {
   cacheTypeV?: LlamaCacheType | (string & {})
   cacheRam?: number
   flashAttn?: LlamaFlashAttn | (string & {})
+  loadMode?: LlamaLoadMode | (string & {})
+  lazyMode?: LlamaLazyMode | (string & {})
+  overrideTensor?: string
+  pleFile?: string
+  mmproj?: string
+  engramOffload?: "auto" | "enabled" | "disabled"
   specType?: LlamaSpecType | (string & {})
   specDraftNMax?: number
   specDraftNMin?: number
@@ -148,7 +158,7 @@ export interface ReasoningEffortCapability {
   athanorDefault: string
 }
 
-export type ModelCapability = "vlm" | "mtp" | "reasoning_effort"
+export type ModelCapability = "vlm" | "mtp" | "reasoning_effort" | "engram"
 
 export interface ModelEntry {
   id: string
@@ -172,10 +182,12 @@ export interface ModelEntry {
   // Detected facts about the model (refreshed by scan/pull). Today
   // only "vlm" — present when config.json has a vision tower.
   mlxCapabilities?: MlxCapability[]
-  // General capabilities detected across runtimes (e.g. "vlm", "mtp", "reasoning_effort")
+  // General capabilities detected across runtimes (e.g. "vlm", "mtp", "reasoning_effort", "engram")
   capabilities?: ModelCapability[]
   // Reasoning effort capability details if supported by the model
   reasoningEffort?: ReasoningEffortCapability
+  // Detected sibling multimodal projector file for llama.cpp vision models
+  mmprojPath?: string
   // Additional detected metadata used for recommendation guidance.
   // Refreshed by scan/pull when cheaply derivable from local files.
   architectureFamily?: string
@@ -232,6 +244,7 @@ export interface DiscoveredModel {
   mlxCapabilities?: MlxCapability[]
   capabilities?: ModelCapability[]
   reasoningEffort?: ReasoningEffortCapability
+  mmprojPath?: string
   architectureFamily?: string
   trainedContextLength?: number
   quantization?: string
