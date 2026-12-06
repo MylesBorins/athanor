@@ -24,7 +24,7 @@ function mockFetchWithLink(
 describe("searchModels", () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
-  it("sends mlx and gguf queries when filter is 'any', dedupes by id", async () => {
+  it("sends mlx, gguf, and untagged-mlx queries when filter is 'any' with a query, dedupes by id", async () => {
     const calls: string[] = []
     mockFetch(url => {
       calls.push(url)
@@ -40,25 +40,103 @@ describe("searchModels", () => {
           { id: "mlx-community/A", tags: ["mlx", "gguf"], downloads: 100 }
         ]
       }
-      return []
+      return [
+        { id: "unsloth/foo-MLX-4bit", tags: ["safetensors"], downloads: 90 },
+        { id: "MLXBits/foo-basalt", tags: ["basalt"], downloads: 200 }
+      ]
     })
     const r = await searchModels({ query: "foo" })
-    expect(calls.length).toBe(2)
-    expect(calls.every(u => u.includes("search=foo"))).toBe(true)
+    expect(calls.length).toBe(3)
+    expect(calls.some(u => u.includes("filter=mlx") && u.includes("search=foo"))).toBe(true)
+    expect(calls.some(u => u.includes("filter=gguf") && u.includes("search=foo"))).toBe(true)
+    expect(calls.some(u => !u.includes("filter=") && u.includes("search=foo+mlx"))).toBe(true)
     const ids = r.map(x => x.id)
-    expect(ids).toContain("mlx-community/A")
-    expect(ids).toContain("mlx-community/B")
-    expect(ids).toContain("bartowski/X-GGUF")
+    expect(ids).toEqual(["mlx-community/A", "unsloth/foo-MLX-4bit", "bartowski/X-GGUF", "mlx-community/B"])
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it("sends a single query when the filter is 'mlx'", async () => {
+  it("sends a single query when the filter is 'mlx' without query or author", async () => {
     const calls: string[] = []
     mockFetch(url => { calls.push(url); return [{ id: "a/b", tags: ["mlx"] }] })
-    await searchModels({ filter: "mlx", query: "x" })
+    await searchModels({ filter: "mlx" })
     expect(calls.length).toBe(1)
     expect(calls[0]).toContain("filter=mlx")
     expect(calls[0]).not.toContain("filter=gguf")
+  })
+
+  it("finds untagged MLX-named repos under filter='mlx' and avoids duplicating 'mlx' in the query", async () => {
+    const calls: string[] = []
+    mockFetch(url => {
+      calls.push(url)
+      if (url.includes("filter=mlx")) {
+        return [{ id: "mlx-community/Qwen4-35B-A3B-4bit", tags: ["mlx"], downloads: 14717 }]
+      }
+      return [
+        { id: "unsloth/Qwen4-35B-A3B-MLX-4bit", tags: ["safetensors", "4-bit"], downloads: 24693 },
+        { id: "org/Qwen4_35B_MLX_4bit", tags: ["safetensors"], downloads: 5000 },
+        { id: "someone/Qwen4-GGUF", tags: ["gguf"], downloads: 99999 },
+        { id: "MLXBits/Qwen4-basalt", tags: ["basalt"], downloads: 3835 }
+      ]
+    })
+    const r = await searchModels({ filter: "mlx", query: "Qwen4-35B-A3B-MLX" })
+    expect(calls.length).toBe(2)
+    const taggedCall = calls.find(u => u.includes("filter=mlx"))
+    const untaggedCall = calls.find(u => !u.includes("filter="))
+    expect(taggedCall).toBeDefined()
+    expect(untaggedCall).toBeDefined()
+    expect(untaggedCall).toContain("search=Qwen4-35B-A3B-MLX")
+    expect(untaggedCall).not.toContain("search=Qwen4-35B-A3B-MLX+mlx")
+    expect(r.map(x => x.id)).toEqual([
+      "unsloth/Qwen4-35B-A3B-MLX-4bit",
+      "mlx-community/Qwen4-35B-A3B-4bit",
+      "org/Qwen4_35B_MLX_4bit"
+    ])
+    expect(r.every(x => x.runtime === "mlx")).toBe(true)
+  })
+
+  it("finds untagged MLX repos when filtering by author without a query", async () => {
+    const calls: string[] = []
+    mockFetch(url => {
+      calls.push(url)
+      if (url.includes("filter=mlx")) return []
+      return [{ id: "unsloth/Qwen4-35B-A3B-MLX-4bit", tags: ["safetensors"], downloads: 24693 }]
+    })
+    const r = await searchModels({ filter: "mlx", author: "unsloth" })
+    expect(calls.length).toBe(2)
+    const untaggedCall = calls.find(u => !u.includes("filter="))
+    expect(untaggedCall).toContain("author=unsloth")
+    expect(untaggedCall).toContain("search=mlx")
+    expect(r.map(x => x.id)).toEqual(["unsloth/Qwen4-35B-A3B-MLX-4bit"])
+  })
+
+  it("gracefully keeps primary results if the supplementary untagged MLX query fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!url.includes("filter=")) return new Response("rate limited", { status: 429 })
+      return new Response(JSON.stringify([
+        { id: "mlx-community/Qwen4-35B-A3B-4bit", tags: ["mlx"], downloads: 14717 }
+      ]), { status: 200, headers: { "Content-Type": "application/json" } })
+    }))
+    const r = await searchModels({ filter: "mlx", query: "qwen4" })
+    expect(r.map(x => x.id)).toEqual(["mlx-community/Qwen4-35B-A3B-4bit"])
+  })
+
+  it("supports exact owner/name lookups under filter='mlx' and excludes mismatched runtimes under filter='gguf'", async () => {
+    mockFetch(url => {
+      if (url.includes("/api/models/unsloth/Qwen4-35B-A3B-MLX-4bit")) {
+        return {
+          id: "unsloth/Qwen4-35B-A3B-MLX-4bit",
+          tags: ["safetensors", "4-bit"],
+          downloads: 24693
+        }
+      }
+      return []
+    })
+    const mlxRes = await searchModels({ filter: "mlx", query: "unsloth/Qwen4-35B-A3B-MLX-4bit" })
+    expect(mlxRes.map(x => x.id)).toEqual(["unsloth/Qwen4-35B-A3B-MLX-4bit"])
+    expect(mlxRes[0].runtime).toBe("mlx")
+
+    const ggufRes = await searchModels({ filter: "gguf", query: "unsloth/Qwen4-35B-A3B-MLX-4bit" })
+    expect(ggufRes).toEqual([])
   })
 
   it("maps sort='trending' to trendingScore and sets direction=-1", async () => {
@@ -182,6 +260,49 @@ describe("searchModels", () => {
     expect(r).toEqual([])
   })
 
+  it("supports owner/prefix queries like 'unsloth/Q' (even when exact repo lookup returns 401) and trailing slash 'unsloth/'", async () => {
+    const calls: string[] = []
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url)
+      if (url.includes("/api/models/unsloth/Q")) {
+        return new Response(JSON.stringify({ error: "Invalid username or password." }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" }
+        })
+      }
+      if (url.includes("filter=mlx")) {
+        return new Response(JSON.stringify([
+          { id: "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", tags: ["mlx"], downloads: 6989 },
+          { id: "other/unsloth-Qwen-MLX", tags: ["mlx"], downloads: 99999 }
+        ]), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      if (!url.includes("filter=")) {
+        return new Response(JSON.stringify([
+          { id: "unsloth/Qwen4-35B-A3B-MLX-4bit", tags: ["safetensors"], downloads: 24693 },
+          { id: "austindixson/Qwen3.8-Unsloth-MLX", tags: ["mlx"], downloads: 2206 }
+        ]), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } })
+    }))
+    const r = await searchModels({ filter: "mlx", query: "unsloth/Q" })
+    const untaggedCall = calls.find(u => u.includes("api/models?") && !u.includes("filter="))
+    expect(untaggedCall).toContain("search=unsloth+Q+mlx")
+    expect(untaggedCall).not.toContain("%2F")
+    expect(r.map(x => x.id)).toEqual([
+      "unsloth/Qwen4-35B-A3B-MLX-4bit",
+      "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"
+    ])
+
+    calls.length = 0
+    const trailing = await searchModels({ filter: "mlx", query: "unsloth/" })
+    const trailingUntagged = calls.find(u => u.includes("api/models?") && !u.includes("filter="))
+    expect(trailingUntagged).toContain("search=unsloth+mlx")
+    expect(trailing.map(x => x.id)).toEqual([
+      "unsloth/Qwen4-35B-A3B-MLX-4bit",
+      "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"
+    ])
+  })
+
   it("includes an exact repo-id fallback result for owner/name queries", async () => {
     const calls: string[] = []
     mockFetch(url => {
@@ -198,7 +319,7 @@ describe("searchModels", () => {
       return []
     })
     const r = await searchModels({ filter: "any", query: "Qwen/Qwen3.6-27B" })
-    expect(calls.length).toBe(3)
+    expect(calls.some(u => u.includes("/api/models/Qwen/Qwen3.6-27B"))).toBe(true)
     expect(r.map(x => x.id)).toContain("Qwen/Qwen3.6-27B")
     const exact = r.find(x => x.id === "Qwen/Qwen3.6-27B")!
     expect(exact.sourceFallback).toBe("exact-repo")
@@ -278,6 +399,54 @@ describe("searchModelsPage", () => {
     const p = await searchModelsPage({ filter: "any", query: "Qwen/Qwen3.6-27B" })
     expect(p.results.map(r => r.id)).toContain("Qwen/Qwen3.6-27B")
     expect(p.results.find(r => r.id === "Qwen/Qwen3.6-27B")?.sourceFallback).toBe("exact-repo")
+  })
+
+  it("paginates tagged and untagged MLX streams together for filter='mlx' with a query", async () => {
+    mockFetchWithLink(url => {
+      if (url.includes("filter=mlx") && !url.includes("cursor")) {
+        return {
+          body: [{ id: "mlx-community/Q-4bit", tags: ["mlx"], downloads: 100 }],
+          next: "https://x/?cursor=MLX2"
+        }
+      }
+      if (!url.includes("filter=") && !url.includes("cursor")) {
+        return {
+          body: [{ id: "unsloth/Q-MLX-4bit", tags: ["safetensors"], downloads: 250 }],
+          next: "https://x/?cursor=RAW2"
+        }
+      }
+      if (url.includes("cursor=MLX2")) {
+        return { body: [{ id: "mlx-community/Q-6bit", tags: ["mlx"], downloads: 50 }] }
+      }
+      if (url.includes("cursor=RAW2")) {
+        return { body: [{ id: "unsloth/Q-MLX-8bit", tags: ["safetensors"], downloads: 120 }] }
+      }
+      return { body: [] }
+    })
+    const p1 = await searchModelsPage({ filter: "mlx", query: "qwen4" })
+    expect(p1.results.map(r => r.id)).toEqual(["unsloth/Q-MLX-4bit", "mlx-community/Q-4bit"])
+    expect(p1.cursor).toEqual({ one: "https://x/?cursor=MLX2", raw: "https://x/?cursor=RAW2" })
+
+    const p2 = await searchModelsPage({ filter: "mlx", query: "qwen4" }, p1.cursor)
+    expect(p2.results.map(r => r.id)).toEqual(["unsloth/Q-MLX-8bit", "mlx-community/Q-6bit"])
+    expect(p2.cursor).toBeUndefined()
+  })
+
+  it("includes matching exact repo-id fallback on first page when filter='mlx'", async () => {
+    mockFetchWithLink(url => {
+      if (url.includes("/api/models/unsloth/Qwen4-35B-A3B-MLX-4bit")) {
+        return {
+          body: {
+            id: "unsloth/Qwen4-35B-A3B-MLX-4bit",
+            tags: ["safetensors"],
+            downloads: 24693
+          }
+        }
+      }
+      return { body: [] }
+    })
+    const p = await searchModelsPage({ filter: "mlx", query: "unsloth/Qwen4-35B-A3B-MLX-4bit" })
+    expect(p.results.map(r => r.id)).toEqual(["unsloth/Qwen4-35B-A3B-MLX-4bit"])
   })
 })
 
