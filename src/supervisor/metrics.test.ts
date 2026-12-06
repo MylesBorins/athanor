@@ -105,6 +105,26 @@ describe("parseCompletionStats", () => {
     expect(s!.elapsedMs).toBeCloseTo((198 / 65.07) * 1000, 2)
   })
 
+  it("matches llama-server 1.1+ prefixed n_gen and eval time lines", () => {
+    const streaming = "0.54.452.967 I slot print_timing: id  0 | task 747 | n_gen =    256, tg =  84.50 t/s, tg_3s =  84.83 t/s"
+    const s1 = parseCompletionStats(streaming)
+    expect(s1).toMatchObject({ tokens: 256, tokPerSec: 84.5 })
+
+    const completed = [
+      streaming,
+      "1.06.147.815 I slot print_timing: id  0 | task 747 | prompt eval time =     156.60 ms /    17 tokens (    9.21 ms per token,   108.55 tokens per second)",
+      "1.06.147.818 I slot print_timing: id  0 | task 747 |        eval time =   14712.75 ms /  1283 tokens (   11.48 ms per token,    87.14 tokens per second)"
+    ].join("\n")
+    const s2 = parseCompletionStats(completed)
+    expect(s2).toMatchObject({ tokens: 1283, tokPerSec: 87.14 })
+    expect(s2!.elapsedMs).toBeCloseTo(14712.75, 2)
+  })
+
+  it("does not pick up prefixed llama prompt-eval line alone", () => {
+    const chunk = "1.06.147.815 I slot print_timing: id  0 | task 747 | prompt eval time =     156.60 ms /    17 tokens (    9.21 ms per token,   108.55 tokens per second)"
+    expect(parseCompletionStats(chunk)).toBeNull()
+  })
+
   it("picks the most recent completion when both formats appear", () => {
     const chunk = [
       "       eval time =   10000.00 ms /   100 tokens (  100.00 ms per token,    10.00 tokens per second)",

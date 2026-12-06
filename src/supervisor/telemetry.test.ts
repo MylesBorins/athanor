@@ -38,6 +38,32 @@ describe("parseLogTelemetry", () => {
     expect(s.generationThroughput).toBe(65.07)
   })
 
+  it("parses llama-server 1.1+ n_gen, prefixed eval time, and decimal MTP draft acceptance", () => {
+    const chunk = [
+      "0.54.452.967 I slot print_timing: id  0 | task 747 | n_gen =    256, tg =  84.50 t/s, tg_3s =  84.83 t/s",
+      "1.06.147.815 I slot print_timing: id  0 | task 747 | prompt eval time =     156.60 ms /    17 tokens (    9.21 ms per token,   108.55 tokens per second)",
+      "1.06.147.818 I slot print_timing: id  0 | task 747 |        eval time =   14712.75 ms /  1283 tokens (   11.48 ms per token,    87.14 tokens per second)",
+      "1.06.147.822 I slot print_timing: id  0 | task 747 | draft acceptance = 0.71402 (  754 accepted /  1056 generated), mean len =  2.43"
+    ].join("\n")
+
+    const s = parseLogTelemetry(chunk)
+    expect(s.promptTokens).toBe(17)
+    expect(s.promptThroughput).toBe(108.55)
+    expect(s.generatedTokens).toBe(1283)
+    expect(s.generationThroughput).toBe(87.14)
+    expect(s.speculativeAcceptanceRate).toBe(71.4)
+    expect(s.meanDraftLength).toBe(2.43)
+  })
+
+  it("does not populate generatedTokens from prompt eval time alone", () => {
+    const chunk = "1.06.147.815 I slot print_timing: id  0 | task 747 | prompt eval time =     156.60 ms /    17 tokens (    9.21 ms per token,   108.55 tokens per second)"
+    const s = parseLogTelemetry(chunk)
+    expect(s.promptTokens).toBe(17)
+    expect(s.promptThroughput).toBe(108.55)
+    expect(s.generatedTokens).toBeUndefined()
+    expect(s.generationThroughput).toBeUndefined()
+  })
+
   it("parses MLX generation timing summaries and compile times", () => {
     const chunk = [
       "Compiler compile time: 1420.5 ms",
