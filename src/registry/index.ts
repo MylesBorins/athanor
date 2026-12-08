@@ -6,6 +6,7 @@ import type {
   RuntimeType
 } from "../types/index.js"
 import { PATHS, ensureBaseDirs, loadConfig } from "../config/index.js"
+import { isSecondaryGgufShard } from "./gguf-shards.js"
 
 function emptyRegistry(): Registry {
   return { version: 1, models: [] }
@@ -65,14 +66,23 @@ function parseOrgRepoDir(dirName: string): { org: string; repo: string } | null 
 function inferHfGgufSourceFromPath(modelPath: string): { repo: string; file: string } | null {
   const parts = normalizeModelPath(modelPath).split(path.sep).filter(Boolean)
   const snapshotsIdx = parts.lastIndexOf("snapshots")
-  if (snapshotsIdx < 2 || snapshotsIdx + 2 !== parts.length - 1) return null
+  if (snapshotsIdx < 2 || snapshotsIdx + 2 >= parts.length) return null
   const modelDir = parts[snapshotsIdx - 1]
   if (!modelDir?.startsWith("models--")) return null
   const parsed = parseOrgRepoDir(modelDir.slice("models--".length))
   if (!parsed) return null
-  const file = parts[parts.length - 1]!
+  const file = parts.slice(snapshotsIdx + 2).join("/")
   if (!file.endsWith(".gguf")) return null
   return { repo: `${parsed.org}/${parsed.repo}`, file }
+}
+
+function isSecondaryGgufShardEntry(entry: ModelEntry): boolean {
+  if (entry.runtime !== "llama.cpp") return false
+  if (isSecondaryGgufShard(entry.path)) return true
+  if (entry.source.type === "hf" && entry.source.file && isSecondaryGgufShard(entry.source.file)) {
+    return true
+  }
+  return false
 }
 
 function upgradeLocalSourceFromPath(entry: ModelEntry): boolean {
@@ -133,15 +143,21 @@ function mergeDuplicateEntries(primary: ModelEntry, donor: ModelEntry): void {
   mergeUserOwnedFields(primary, donor)
 }
 
-/** Collapse registry rows that share the same normalized path. */
+/** Collapse registry rows that share the same normalized path or belong to secondary GGUF shards. */
 export function deduplicateRegistry(reg: Registry = readRegistryFromDisk()): Registry {
   let changed = false
+  const kept: ModelEntry[] = []
   for (const entry of reg.models) {
+    if (isSecondaryGgufShardEntry(entry)) {
+      changed = true
+      continue
+    }
     if (upgradeLocalSourceFromPath(entry)) changed = true
+    kept.push(entry)
   }
 
   const groups = new Map<string, ModelEntry[]>()
-  for (const entry of reg.models) {
+  for (const entry of kept) {
     const key = normalizeModelPath(entry.path)
     const list = groups.get(key)
     if (list) list.push(entry)
