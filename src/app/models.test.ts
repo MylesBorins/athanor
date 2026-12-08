@@ -865,4 +865,33 @@ describe("app model service", () => {
     const { deleteModelFromDisk } = await import("./models.js")
     expect(() => deleteModelFromDisk("a")).toThrow("could not remove files from disk for a")
   })
+
+  it("deleteModelFromDisk removes all sibling shards of a split GGUF model", async () => {
+    const tmp = fs.mkdtempSync(path.join(process.env.ATHANOR_HOME!, "delete-shards-"))
+    const shard1 = path.join(tmp, "Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf")
+    const shard2 = path.join(tmp, "Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf")
+    fs.writeFileSync(shard1, "part1")
+    fs.writeFileSync(shard2, "part2")
+
+    vi.doMock("../registry/index.js", () => ({
+      getModel: () => ({
+        ...entry(),
+        runtime: "llama.cpp" as const,
+        path: shard1,
+        source: {
+          type: "hf" as const,
+          repo: "unsloth/Qwen4-35B-A3B-GGUF",
+          file: "Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf"
+        }
+      }),
+      removeModel: () => true
+    }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi: vi.fn() }))
+
+    const { deleteModelFromDisk } = await import("./models.js")
+    deleteModelFromDisk("a")
+    expect(fs.existsSync(shard1)).toBe(false)
+    expect(fs.existsSync(shard2)).toBe(false)
+  })
 })

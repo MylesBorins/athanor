@@ -2,6 +2,11 @@ import * as fs from "fs"
 import { beforeEach, describe, expect, it } from "vitest"
 import { PATHS } from "../config/index.js"
 import { deduplicateRegistry, listModels } from "./index.js"
+import {
+  isSecondaryGgufShard,
+  listGgufShardPaths,
+  parseGgufShardFile
+} from "./gguf-shards.js"
 import type { ModelEntry } from "../types/index.js"
 
 function reset(): void {
@@ -100,5 +105,86 @@ describe("deduplicateRegistry", () => {
     const entry = listModels()[0]!
     expect(entry.source.type).toBe("local")
     expect(entry.id).toBe("/models/unsloth--Qwen3.6-27B-GGUF/Qwen3.6-27B-Q4_K_M.gguf")
+  })
+
+  it("prunes secondary split-GGUF shard entries while keeping the primary shard intact", () => {
+    writeRegistry([
+      {
+        id: "unsloth/Qwen4-35B-A3B-GGUF:Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+        slug: "qwen4-35b-a3b-gguf-qwen4-35b-a3b-ud-iq2-s-00001-of-00002",
+        path: "/models/unsloth--Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+        runtime: "llama.cpp",
+        source: {
+          type: "hf",
+          repo: "unsloth/Qwen4-35B-A3B-GGUF",
+          file: "Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf"
+        },
+        port: 40880,
+        publish: true,
+        addedAt: 1
+      },
+      {
+        id: "/models/unsloth--Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf",
+        slug: "qwen4-35b-a3b-ud-iq2-s-00002-of-00002",
+        path: "/models/unsloth--Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf",
+        runtime: "llama.cpp",
+        source: { type: "local" },
+        port: 40881,
+        publish: true,
+        addedAt: 2
+      }
+    ])
+
+    deduplicateRegistry()
+    const models = listModels()
+    expect(models).toHaveLength(1)
+    expect(models[0]!.id).toBe("unsloth/Qwen4-35B-A3B-GGUF:Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf")
+    expect(models[0]!.port).toBe(40880)
+  })
+
+  it("upgrades nested HF cache GGUF paths to hf source on load", () => {
+    writeRegistry([
+      {
+        id: "/Users/me/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc123/UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+        slug: "qwen4-35b-a3b-ud-iq2-s-00001-of-00002",
+        path: "/Users/me/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc123/UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+        runtime: "llama.cpp",
+        source: { type: "local" },
+        port: 40880,
+        publish: true,
+        addedAt: 1
+      }
+    ])
+
+    deduplicateRegistry()
+    const entry = listModels()[0]!
+    expect(entry.source).toEqual({
+      type: "hf",
+      repo: "unsloth/Qwen4-35B-A3B-GGUF",
+      file: "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf"
+    })
+    expect(entry.id).toBe("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf")
+  })
+})
+
+describe("gguf shard helpers", () => {
+  it("parses primary and secondary shards and preserves path style", () => {
+    const first = parseGgufShardFile("UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf")
+    expect(first).toEqual({
+      prefix: "Qwen4-35B-A3B-UD-IQ2_S",
+      index: 1,
+      total: 2,
+      width: 5,
+      ext: ".gguf",
+      firstShardPath: "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf"
+    })
+    expect(isSecondaryGgufShard("UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf")).toBe(false)
+    expect(isSecondaryGgufShard("UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf")).toBe(true)
+    expect(isSecondaryGgufShard("Qwen4-35B-A3B-Q4_K_M.gguf")).toBe(false)
+    expect(parseGgufShardFile("model-00003-of-00002.gguf")).toBeNull()
+    expect(listGgufShardPaths("UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf")).toEqual([
+      "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+      "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf"
+    ])
   })
 })

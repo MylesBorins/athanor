@@ -11,6 +11,7 @@ import {
   setModelFormula,
   setModelPublish
 } from "../registry/index.js"
+import { listGgufShardPaths } from "../registry/gguf-shards.js"
 import { loadConfig } from "../config/index.js"
 import { supervisor } from "../supervisor/index.js"
 import { sampleProcessStats } from "../supervisor/metrics.js"
@@ -177,12 +178,16 @@ function removeHfSnapshotFromEntry(entry: ModelEntry): boolean {
   }
 
   if (entry.source.type === "hf" && entry.source.file) {
-    // Single-file GGUF in HF cache: remove the underlying blob and the snapshot file
-    if (resolvedTarget && resolvedTarget !== targetPath && fs.existsSync(resolvedTarget)) {
-      removePathRecursive(resolvedTarget)
-    }
-    if (fs.existsSync(targetPath)) {
-      removePathRecursive(targetPath)
+    // GGUF in HF cache or local pull dir: remove every shard (and underlying blobs for symlinks)
+    const shardPaths = listGgufShardPaths(targetPath)
+    for (const shardPath of shardPaths) {
+      const resolvedShard = realpathIfExists(shardPath)
+      if (resolvedShard && resolvedShard !== shardPath && fs.existsSync(resolvedShard)) {
+        removePathRecursive(resolvedShard)
+      }
+      if (fs.existsSync(shardPath)) {
+        removePathRecursive(shardPath)
+      }
     }
     try {
       const snapshotDir = path.dirname(targetPath)
@@ -199,10 +204,17 @@ function removeHfSnapshotFromEntry(entry: ModelEntry): boolean {
 }
 
 function removeLocalModelPath(entry: ModelEntry): boolean {
-  const target = realpathIfExists(entry.path) ?? entry.path
-  if (!fs.existsSync(target)) return false
-  removePathRecursive(target)
-  return true
+  const shardPaths = entry.runtime === "llama.cpp"
+    ? listGgufShardPaths(entry.path)
+    : [entry.path]
+  let removedAny = false
+  for (const shardPath of shardPaths) {
+    const target = realpathIfExists(shardPath) ?? shardPath
+    if (!fs.existsSync(target)) continue
+    removePathRecursive(target)
+    removedAny = true
+  }
+  return removedAny
 }
 
 export function deleteModelFromDisk(idOrSlug: string): ModelEntry {
