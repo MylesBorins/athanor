@@ -209,9 +209,21 @@ export function cmdFlavor(idOrSlug: string, value: string): void {
   if (running) info(`restart to apply: ${style.bold(`athanor restart ${updated.slug}`)}`)
 }
 
-export function cmdRm(idOrSlug: string): void {
+export async function cmdRm(idOrSlug: string, opts?: { yes?: boolean }): Promise<void> {
+  await supervisor.ready()
   const inst = supervisor.list().find(i => i.id === idOrSlug || i.slug === idOrSlug)
   if (inst) throw new Error(`cannot remove ${idOrSlug}: currently running (stop it first)`)
+  const target = getModel(idOrSlug)
+  if (!target) throw new Error(`unknown model: ${idOrSlug}`)
+  if (!opts?.yes) {
+    warn(`this will permanently delete ${style.bold(target.slug)} from disk:`)
+    console.log(`  ${dim(target.path)}`)
+    const answer = await promptYesNo("delete model files from disk?", false)
+    if (!answer) {
+      info("delete cancelled (pass -y to skip confirmation)")
+      return
+    }
+  }
   const entry = deleteModelFromDisk(idOrSlug)
   ok(`deleted ${style.bold(entry.slug)} from disk`)
 }

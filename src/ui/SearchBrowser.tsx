@@ -599,14 +599,9 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
       try { stdout.write(disable) } catch { /* stdout may be closed */ }
     }
     process.on("exit", cleanup)
-    const onSig = (): void => { cleanup(); process.exit(0) }
-    process.on("SIGTERM", onSig)
-    process.on("SIGHUP",  onSig)
     return () => {
       stdin.off("data", handler)
       process.off("exit", cleanup)
-      process.off("SIGTERM", onSig)
-      process.off("SIGHUP",  onSig)
       cleanup()
     }
   }, [stdin, stdout, setRawMode, isRawModeSupported, embedded])

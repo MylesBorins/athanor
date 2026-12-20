@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { ActiveInstance, ModelEntry } from "../types/index.js"
 import { listModels } from "../registry/index.js"
 import { sortModelsByRunningThenSlug } from "../registry/sort.js"
@@ -42,8 +42,12 @@ export function useAppData(opts: UseAppDataOpts): AppDataState {
   const [instStats, setInstStats] = useState<Map<string, InstanceStats>>(new Map())
   const [watcherReady, setWatcherReady] = useState(false)
   const [suppressWatcherToast, setSuppressWatcherToast] = useState(true)
+  const reconcilingRef = useRef(false)
+  const setMessageRef = useRef(setMessage)
+  setMessageRef.current = setMessage
 
   useEffect(() => {
+    let active = true
     const tick = (): void => {
       const insts = liveInstances()
       setInstances(insts)
@@ -59,11 +63,25 @@ export function useAppData(opts: UseAppDataOpts): AppDataState {
         }
         return next
       })
-      void reconcileIngressForCurrentState()
+      if (!reconcilingRef.current) {
+        reconcilingRef.current = true
+        void reconcileIngressForCurrentState()
+          .catch(err => {
+            if (!active) return
+            const msg = err instanceof Error ? err.message : String(err)
+            setMessageRef.current(`ingress error: ${msg}`)
+          })
+          .finally(() => {
+            reconcilingRef.current = false
+          })
+      }
     }
     tick()
     const id = setInterval(tick, 1000)
-    return () => clearInterval(id)
+    return () => {
+      active = false
+      clearInterval(id)
+    }
   }, [])
 
   useEffect(() => {

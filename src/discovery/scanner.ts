@@ -121,7 +121,8 @@ export function detectMlxMetadata(snapshotDir: string, fallbackName?: string): P
   "quantization" |
   "paramCount" |
   "isMoe" |
-  "activeParams" |
+  "expertCount" |
+  "expertUsedCount" |
   "metadataSource" |
   "headCount" |
   "kvHeadCount" |
@@ -168,7 +169,8 @@ export function detectMlxMetadata(snapshotDir: string, fallbackName?: string): P
       trainedContextLength: maxPos,
       quantization,
       isMoe: (numExperts ?? 0) > 1,
-      activeParams: numExpertsPerTok,
+      ...(numExperts !== undefined ? { expertCount: numExperts } : {}),
+      ...(numExpertsPerTok !== undefined ? { expertUsedCount: numExpertsPerTok } : {}),
       metadataSource: "mlx_config",
       ...(numHeads !== undefined ? { headCount: numHeads } : {}),
       ...(numKvHeads !== undefined ? { kvHeadCount: numKvHeads } : {}),
@@ -545,7 +547,8 @@ export function detectGgufMetadata(filePath: string, fallbackName?: string): Pic
   "trainedContextLength" |
   "isMoe" |
   "paramCount" |
-  "activeParams"
+  "expertCount" |
+  "expertUsedCount"
 > {
   const name = path.basename(filePath, ".gguf")
   const upper = name.toUpperCase()
@@ -590,7 +593,8 @@ export function detectGgufMetadata(filePath: string, fallbackName?: string): Pic
     ...(header.gqaRatio ? { gqaRatio: header.gqaRatio } : {}),
     ...(header.isMoe !== undefined ? { isMoe: header.isMoe } : {}),
     ...(header.paramCount ? { paramCount: header.paramCount } : {}),
-    ...(header.expertUsedCount ? { activeParams: header.expertUsedCount } : {})
+    ...(header.expertCount ? { expertCount: header.expertCount } : {}),
+    ...(header.expertUsedCount ? { expertUsedCount: header.expertUsedCount } : {})
   }
 }
 

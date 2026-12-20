@@ -411,15 +411,25 @@ describe("model-commands", () => {
   })
 
   describe("cmdRm", () => {
-    it("throws error when trying to remove a running model", () => {
+    it("throws error when trying to remove a running model", async () => {
       vi.mocked(supervisor.list).mockReturnValueOnce([makeInstance()])
-      expect(() => cmdRm("qwen2-5-7b")).toThrow("cannot remove qwen2-5-7b: currently running")
+      await expect(cmdRm("qwen2-5-7b", { yes: true })).rejects.toThrow("cannot remove qwen2-5-7b: currently running")
     })
 
-    it("deletes stopped model and logs confirmation", () => {
+    it("cancels deletion without -y when not confirmed", async () => {
       vi.mocked(supervisor.list).mockReturnValueOnce([])
+      vi.mocked(getModel).mockReturnValueOnce(makeModel())
+      await cmdRm("qwen2-5-7b")
+      expect(deleteModelFromDisk).not.toHaveBeenCalled()
+      expect(logCalls.join("\n")).toContain("delete cancelled")
+    })
+
+    it("deletes stopped model with -y and logs confirmation", async () => {
+      vi.mocked(supervisor.list).mockReturnValueOnce([])
+      vi.mocked(getModel).mockReturnValueOnce(makeModel())
       vi.mocked(deleteModelFromDisk).mockReturnValueOnce(makeModel())
-      cmdRm("qwen2-5-7b")
+      await cmdRm("qwen2-5-7b", { yes: true })
+      expect(deleteModelFromDisk).toHaveBeenCalledWith("qwen2-5-7b")
       expect(logCalls.join("\n")).toContain("deleted qwen2-5-7b from disk")
     })
   })

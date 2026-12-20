@@ -41,6 +41,8 @@ export interface RegistryMaterializeInput {
   paramCount?: ModelEntry["paramCount"]
   isMoe?: ModelEntry["isMoe"]
   activeParams?: ModelEntry["activeParams"]
+  expertCount?: ModelEntry["expertCount"]
+  expertUsedCount?: ModelEntry["expertUsedCount"]
   metadataSource?: ModelEntry["metadataSource"]
   headCount?: ModelEntry["headCount"]
   kvHeadCount?: ModelEntry["kvHeadCount"]
@@ -65,6 +67,8 @@ export function discoveredToMaterializeInput(d: DiscoveredModel): RegistryMateri
     paramCount: d.paramCount,
     isMoe: d.isMoe,
     activeParams: d.activeParams,
+    expertCount: d.expertCount,
+    expertUsedCount: d.expertUsedCount,
     metadataSource: d.metadataSource,
     headCount: d.headCount,
     kvHeadCount: d.kvHeadCount,
@@ -120,7 +124,8 @@ export function pullToMaterializeInput(
       quantization: meta.quantization,
       paramCount: meta.paramCount,
       isMoe: meta.isMoe,
-      activeParams: meta.activeParams,
+      expertCount: meta.expertCount,
+      expertUsedCount: meta.expertUsedCount,
       metadataSource: meta.metadataSource,
       headCount: meta.headCount,
       kvHeadCount: meta.kvHeadCount,
@@ -148,7 +153,8 @@ export function pullToMaterializeInput(
     quantization: ggufMeta.quantization,
     paramCount: ggufMeta.paramCount,
     isMoe: ggufMeta.isMoe,
-    activeParams: ggufMeta.activeParams,
+    expertCount: ggufMeta.expertCount,
+    expertUsedCount: ggufMeta.expertUsedCount,
     metadataSource: ggufMeta.metadataSource,
     headCount: ggufMeta.headCount,
     kvHeadCount: ggufMeta.kvHeadCount,
@@ -223,6 +229,8 @@ export function materializeRegistryEntry(input: RegistryMaterializeInput): Regis
     ...(input.paramCount ? { paramCount: input.paramCount } : {}),
     ...(input.isMoe ? { isMoe: input.isMoe } : {}),
     ...(input.activeParams ? { activeParams: input.activeParams } : {}),
+    ...(input.expertCount ? { expertCount: input.expertCount } : {}),
+    ...(input.expertUsedCount ? { expertUsedCount: input.expertUsedCount } : {}),
     ...(input.metadataSource ? { metadataSource: input.metadataSource } : {}),
     ...(input.headCount ? { headCount: input.headCount } : {}),
     ...(input.kvHeadCount ? { kvHeadCount: input.kvHeadCount } : {}),
@@ -299,22 +307,12 @@ function updateExistingEntry(existing: ModelEntry, input: RegistryMaterializeInp
   changed = replaceDetectedField(existing, "paramCount", input.paramCount) || changed
   changed = replaceDetectedField(existing, "isMoe", input.isMoe) || changed
   changed = replaceDetectedField(existing, "activeParams", input.activeParams) || changed
+  changed = replaceDetectedField(existing, "expertCount", input.expertCount) || changed
+  changed = replaceDetectedField(existing, "expertUsedCount", input.expertUsedCount) || changed
   changed = replaceDetectedField(existing, "metadataSource", input.metadataSource) || changed
   changed = replaceDetectedField(existing, "headCount", input.headCount) || changed
   changed = replaceDetectedField(existing, "kvHeadCount", input.kvHeadCount) || changed
   changed = replaceDetectedField(existing, "gqaRatio", input.gqaRatio) || changed
-
-  if (existing.metadataSource === "file_size_only") {
-    changed = replaceDetectedField(existing, "architectureFamily", input.architectureFamily) || changed
-    changed = replaceDetectedField(existing, "trainedContextLength", input.trainedContextLength) || changed
-    changed = replaceDetectedField(existing, "quantization", input.quantization) || changed
-    changed = replaceDetectedField(existing, "paramCount", input.paramCount) || changed
-    changed = replaceDetectedField(existing, "isMoe", input.isMoe) || changed
-    changed = replaceDetectedField(existing, "activeParams", input.activeParams) || changed
-    changed = replaceDetectedField(existing, "headCount", input.headCount) || changed
-    changed = replaceDetectedField(existing, "kvHeadCount", input.kvHeadCount) || changed
-    changed = replaceDetectedField(existing, "gqaRatio", input.gqaRatio) || changed
-  }
 
   if (input.metadataSource === "file_size_only") {
     changed = clearDetectedField(existing, "architectureFamily") || changed
@@ -323,6 +321,8 @@ function updateExistingEntry(existing: ModelEntry, input: RegistryMaterializeInp
     changed = clearDetectedField(existing, "paramCount") || changed
     changed = clearDetectedField(existing, "isMoe") || changed
     changed = clearDetectedField(existing, "activeParams") || changed
+    changed = clearDetectedField(existing, "expertCount") || changed
+    changed = clearDetectedField(existing, "expertUsedCount") || changed
     changed = clearDetectedField(existing, "headCount") || changed
     changed = clearDetectedField(existing, "kvHeadCount") || changed
     changed = clearDetectedField(existing, "gqaRatio") || changed
@@ -338,6 +338,8 @@ function replaceDetectedField<K extends keyof Pick<ModelEntry,
   "paramCount" |
   "isMoe" |
   "activeParams" |
+  "expertCount" |
+  "expertUsedCount" |
   "metadataSource" |
   "headCount" |
   "kvHeadCount" |
@@ -364,6 +366,8 @@ function clearDetectedField<K extends keyof Pick<ModelEntry,
   "paramCount" |
   "isMoe" |
   "activeParams" |
+  "expertCount" |
+  "expertUsedCount" |
   "headCount" |
   "kvHeadCount" |
   "gqaRatio"

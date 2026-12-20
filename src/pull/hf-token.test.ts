@@ -7,14 +7,19 @@ import { _resetTokenCache, hfHeaders, readHfToken } from "./hf-token.js"
 describe("readHfToken and hfHeaders", () => {
   const origHfToken = process.env.HF_TOKEN
   const origHubToken = process.env.HUGGING_FACE_HUB_TOKEN
-  const tokenDir = path.join(os.homedir(), ".cache", "huggingface")
-  const tokenFile = path.join(tokenDir, "token")
-  let createdTokenFile = false
+  const origHfHome = process.env.HF_HOME
+  const origHfTokenPath = process.env.HF_TOKEN_PATH
+  let tmpHfHome: string
+  let tokenFile: string
 
   beforeEach(() => {
     _resetTokenCache()
     delete process.env.HF_TOKEN
     delete process.env.HUGGING_FACE_HUB_TOKEN
+    delete process.env.HF_TOKEN_PATH
+    tmpHfHome = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-hf-token-test-"))
+    process.env.HF_HOME = tmpHfHome
+    tokenFile = path.join(tmpHfHome, "token")
   })
 
   afterEach(() => {
@@ -25,10 +30,13 @@ describe("readHfToken and hfHeaders", () => {
     if (origHubToken !== undefined) process.env.HUGGING_FACE_HUB_TOKEN = origHubToken
     else delete process.env.HUGGING_FACE_HUB_TOKEN
 
-    if (createdTokenFile) {
-      try { fs.unlinkSync(tokenFile) } catch {}
-      createdTokenFile = false
-    }
+    if (origHfHome !== undefined) process.env.HF_HOME = origHfHome
+    else delete process.env.HF_HOME
+
+    if (origHfTokenPath !== undefined) process.env.HF_TOKEN_PATH = origHfTokenPath
+    else delete process.env.HF_TOKEN_PATH
+
+    fs.rmSync(tmpHfHome, { recursive: true, force: true })
   })
 
   it("resolves token from HF_TOKEN env var", () => {
@@ -53,25 +61,29 @@ describe("readHfToken and hfHeaders", () => {
     expect(readHfToken()).toBeUndefined()
   })
 
-  it("reads token from ~/.cache/huggingface/token when env vars are missing", () => {
-    fs.mkdirSync(tokenDir, { recursive: true })
+  it("reads token from HF_HOME/token when env vars are missing", () => {
     fs.writeFileSync(tokenFile, "  hf_file_token_789  \n", "utf8")
-    createdTokenFile = true
 
     expect(readHfToken()).toBe("hf_file_token_789")
   })
 
+  it("prefers HF_TOKEN_PATH over HF_HOME/token", () => {
+    const customTokenFile = path.join(tmpHfHome, "custom-token")
+    fs.writeFileSync(tokenFile, "hf_home_token\n", "utf8")
+    fs.writeFileSync(customTokenFile, "hf_custom_token\n", "utf8")
+    process.env.HF_TOKEN_PATH = customTokenFile
+
+    expect(readHfToken()).toBe("hf_custom_token")
+  })
+
   it("returns undefined when token file is empty or whitespace", () => {
-    fs.mkdirSync(tokenDir, { recursive: true })
     fs.writeFileSync(tokenFile, "   \n", "utf8")
-    createdTokenFile = true
 
     expect(readHfToken()).toBeUndefined()
     expect(hfHeaders()).toEqual({ Accept: "application/json" })
   })
 
   it("returns undefined when token file does not exist", () => {
-    try { fs.unlinkSync(tokenFile) } catch {}
     expect(readHfToken()).toBeUndefined()
     expect(hfHeaders()).toEqual({ Accept: "application/json" })
   })

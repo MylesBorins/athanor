@@ -3,9 +3,8 @@ import type { Server } from "http"
 import { Readable, Transform } from "stream"
 import { pipeline } from "stream/promises"
 import * as fs from "fs"
-import * as os from "os"
 import * as path from "path"
-import { loadConfig } from "../config/index.js"
+import { loadConfig, PATHS } from "../config/index.js"
 import { listModels } from "../registry/index.js"
 import { supervisor } from "../supervisor/index.js"
 import type { TelemetryRecord, LlamaConfig } from "../types/index.js"
@@ -14,7 +13,8 @@ import { begin, end } from "../supervisor/inflight.js"
 import { recoverLiveInstances } from "../supervisor/reconcile.js"
 import { updateLiveRouterStats, clearLiveRouterStats, startLiveRequest, sampleProcessStats } from "../supervisor/metrics.js"
 import { saveTelemetryRecord, parseLogTelemetry } from "../supervisor/telemetry.js"
-import { tailLog } from "../supervisor/logs.js"
+import { tailLog, logFilePath } from "../supervisor/logs.js"
+import { pidAlive } from "../supervisor/state.js"
 
 // OpenAI-compatible proxy fronting every exposed athanor model on a
 // single port. See src/config/index.ts RouterConfig. The router
@@ -34,11 +34,11 @@ const STRIP_RES = new Set(["content-length", "transfer-encoding", "connection"])
 
 let current: Server | null = null
 
-const ROUTER_LOG = path.join(os.homedir(), ".athanor", "logs", "router.log")
 function routerLog(line: string): void {
   const msg = `[${new Date().toISOString()}] ${line}\n`
   try {
-    fs.appendFileSync(ROUTER_LOG, msg, { encoding: "utf8" })
+    fs.mkdirSync(PATHS.logsDir, { recursive: true })
+    fs.appendFileSync(path.join(PATHS.logsDir, "router.log"), msg, { encoding: "utf8" })
   } catch {
     // If filesystem logging fails, fall back to console.
     console.log(msg.trimEnd())
@@ -73,7 +73,18 @@ async function ensureRequestTarget(entry: ReturnType<typeof resolveByRuntimeMode
   if (!entry) return undefined
   await supervisor.ready()
   const current = supervisor.get(entry.id)
-  if (current) return current
+  if (current) {
+    const status = (current as { status?: string }).status
+    const pid = (current as { pid?: number }).pid
+    if (status === "starting") {
+      const started = await supervisor.start(entry)
+      return await waitForUpstreamModelList(entry, started)
+    }
+    const isAlive = pid === undefined || pidAlive(pid)
+    if ((status === undefined || status === "running") && isAlive) {
+      return current
+    }
+  }
 
   const recovered = await recoverLiveInstances([entry], supervisor.list())
   const revived = recovered.find(inst => inst.id === entry.id)
@@ -301,9 +312,11 @@ async function proxy(
 
   const clientAbortCtrl = new AbortController()
   const onClientClose = (): void => {
-    clientAbortCtrl.abort()
+    if (!res.writableEnded) {
+      clientAbortCtrl.abort()
+    }
   }
-  req.on("close", onClientClose)
+  res.on("close", onClientClose)
 
   // Ref-count the upstream round-trip so supervisor.stop() can drain
   // before SIGTERM. begin() lives outside the try to pair cleanly with
@@ -331,7 +344,9 @@ async function proxy(
         // can't keep returning a stale (unreachable) port.
         try {
           end(entry.id)
-          await supervisor.stop(entry.id, { drain: false })
+          if (supervisor.get(entry.id)?.status !== "starting") {
+            await supervisor.stop(entry.id, { drain: false })
+          }
         } catch {
           /* best effort */
         } finally {
@@ -386,7 +401,7 @@ async function proxy(
       routerLog(`[res] ${req.method} ${req.url ?? ""} ${upstream.status} ${elapsed}ms model=${parsed.model} slug=${entry.slug}`)
     }
   } finally {
-    req.off("close", onClientClose)
+    res.off("close", onClientClose)
     end(entry.id)
 
     // Schedule telemetry recording asynchronously
@@ -398,7 +413,7 @@ async function proxy(
 
     setTimeout(async () => {
       try {
-        const logFile = instLogFile || path.join(os.homedir(), ".athanor", "logs", `${modelEntry.slug}-${instPid}.log`)
+        const logFile = instLogFile || (instPid !== undefined ? logFilePath(modelEntry.slug, instPid) : "")
 
         let routerPromptTokens: number | undefined
         let routerGeneratedTokens: number | undefined

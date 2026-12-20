@@ -30,6 +30,7 @@ export class Supervisor extends EventEmitter {
   private readyPromise: Promise<void>
   private pendingStarts = new Map<string, Promise<ActiveInstance>>()
   private startAbortControllers = new Map<string, AbortController>()
+  private startQueue: Promise<void> = Promise.resolve()
 
   constructor() {
     super()
@@ -85,10 +86,20 @@ export class Supervisor extends EventEmitter {
     )
   }
 
-  private async ensureStartable(entry: ModelEntry): Promise<ActiveInstance | undefined> {
+  private async ensureStartable(entry: ModelEntry, abortSignal?: AbortSignal): Promise<ActiveInstance | undefined> {
     const existing = this.instances.get(entry.id)
     if (!existing) return undefined
-    if (pidAlive(existing.pid)) return existing
+    if (existing.status === "running" && pidAlive(existing.pid)) return existing
+    if (existing.status === "starting" && pidAlive(existing.pid)) {
+      const cfg = loadConfig()
+      await waitForHealthy(entry.runtime, entry.port, {
+        timeoutMs: cfg.supervisor.startupTimeoutMs,
+        intervalMs: cfg.supervisor.healthPollIntervalMs,
+        abort: abortSignal
+      })
+      const refreshed = this.get(entry.id)
+      return refreshed ?? { ...existing, status: "running" }
+    }
     if (await probeHealth(entry.runtime, entry.port, 400)) {
       throw this.unmanagedInstanceError(entry)
     }
@@ -146,16 +157,31 @@ export class Supervisor extends EventEmitter {
 
   async start(entry: ModelEntry): Promise<ActiveInstance> {
     await this.ready()
-    this.syncWithPersistedState()
-    const existing = await this.ensureStartable(entry)
-    if (existing) return existing
     const pending = this.pendingStarts.get(entry.id)
     if (pending) return pending
 
     const controller = new AbortController()
     this.startAbortControllers.set(entry.id, controller)
 
-    const run = this.startInternal(entry, controller.signal)
+    const prev = this.startQueue
+    let release!: () => void
+    this.startQueue = new Promise<void>(resolve => { release = resolve })
+
+    const run = (async (): Promise<ActiveInstance> => {
+      await prev
+      try {
+        if (controller.signal.aborted) {
+          throw new Error(`Startup of ${entry.slug} aborted`)
+        }
+        this.syncWithPersistedState()
+        const existing = await this.ensureStartable(entry, controller.signal)
+        if (existing) return existing
+        return await this.startInternal(entry, controller.signal)
+      } finally {
+        release()
+      }
+    })()
+
     this.pendingStarts.set(entry.id, run)
     try {
       return await run
@@ -188,9 +214,14 @@ export class Supervisor extends EventEmitter {
       throw err
     }
 
+    if (abortSignal.aborted) {
+      throw new Error(`Startup of ${entry.slug} aborted`)
+    }
+
     this.emit("starting", entry)
     const { cmd, args, env: adapterEnv } = buildCommandFor(entry)
     const stdoutLog = openLogFile(entry.slug, process.pid)
+    let logFdClosed = false
     try {
       const proc = spawn(cmd, args, {
         detached: true,
@@ -201,6 +232,7 @@ export class Supervisor extends EventEmitter {
         env: adapterEnv ? { ...process.env, ...adapterEnv } : process.env
       })
       fs.closeSync(stdoutLog.fd)
+      logFdClosed = true
 
       let spawnError: Error | null = null
       proc.on("error", err => {
@@ -271,7 +303,9 @@ export class Supervisor extends EventEmitter {
         throw err
       }
     } catch (err) {
-      try { fs.closeSync(stdoutLog.fd) } catch { /* already closed */ }
+      if (!logFdClosed) {
+        try { fs.closeSync(stdoutLog.fd) } catch { /* already closed */ }
+      }
       const error = err instanceof Error ? err : new Error(String(err))
       this.emit("error", entry.id, error)
       throw err

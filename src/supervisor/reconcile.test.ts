@@ -2,7 +2,7 @@ import * as http from "http"
 import type { AddressInfo } from "net"
 import { afterEach, describe, expect, it } from "vitest"
 import type { ActiveInstance, ModelEntry } from "../types/index.js"
-import { recoverLiveInstances } from "./reconcile.js"
+import { lsofListenArgs, recoverLiveInstances } from "./reconcile.js"
 
 async function startServer(handler: http.RequestListener): Promise<{ port: number; close: () => Promise<void> }> {
   const server = http.createServer(handler)
@@ -100,5 +100,9 @@ describe("recoverLiveInstances", () => {
 
     const recovered = await recoverLiveInstances([entry(srv.port)], persisted)
     expect(recovered).toEqual(persisted)
+  })
+
+  it("restricts lsof lookup to TCP LISTEN sockets only", () => {
+    expect(lsofListenArgs(40880)).toEqual(["-nP", "-ti", "tcp:40880", "-sTCP:LISTEN"])
   })
 })

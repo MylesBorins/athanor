@@ -280,7 +280,10 @@ describe("runCli dispatcher", () => {
     expect(mockCommands.cmdFlavor).toHaveBeenCalledWith("qwen", "vlm")
 
     expect(await runCli(["rm", "qwen"])).toBe(true)
-    expect(mockCommands.cmdRm).toHaveBeenCalledWith("qwen")
+    expect(mockCommands.cmdRm).toHaveBeenCalledWith("qwen", { yes: false })
+
+    expect(await runCli(["rm", "qwen", "-y"])).toBe(true)
+    expect(mockCommands.cmdRm).toHaveBeenCalledWith("qwen", { yes: true })
 
     expect(await runCli(["sync"])).toBe(true)
     expect(mockCommands.cmdSync).toHaveBeenCalled()

@@ -5,11 +5,15 @@ import { probeHealth, probeRuntimeModelId } from "../adapters/health.js"
 
 const execFileAsync = promisify(execFile)
 
+export function lsofListenArgs(port: number): string[] {
+  return ["-nP", "-ti", `tcp:${port}`, "-sTCP:LISTEN"]
+}
+
 async function pidForPort(port: number): Promise<number> {
   // Skip in test environments — lsof can crash vitest workers
   if (process.env["VITEST"]) return -1
   try {
-    const { stdout } = await execFileAsync("lsof", ["-ti", `tcp:${port}`], { timeout: 1000 })
+    const { stdout } = await execFileAsync("lsof", lsofListenArgs(port), { timeout: 1000 })
     const pid = parseInt(stdout.trim().split("\n")[0] ?? "", 10)
     return Number.isFinite(pid) && pid > 0 ? pid : -1
   } catch {

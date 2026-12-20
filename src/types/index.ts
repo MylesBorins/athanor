@@ -196,6 +196,8 @@ export interface ModelEntry {
   paramCount?: number
   isMoe?: boolean
   activeParams?: number
+  expertCount?: number
+  expertUsedCount?: number
   metadataSource?: MetadataSource
   headCount?: number
   kvHeadCount?: number
@@ -251,6 +253,8 @@ export interface DiscoveredModel {
   paramCount?: number
   isMoe?: boolean
   activeParams?: number
+  expertCount?: number
+  expertUsedCount?: number
   metadataSource?: MetadataSource
   headCount?: number
   kvHeadCount?: number

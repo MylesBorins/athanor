@@ -53,7 +53,7 @@ function usage(): void {
     ["flavor",     "<slug> lm|vlm",                  "force MLX runtime flavor (lm = mlx_lm, vlm = mlx_vlm)"],
     ["expose",     "<id|slug>",                      "include in pi-agent catalog"],
     ["hide",       "<id|slug>",                      "remove from pi-agent catalog"],
-    ["rm",         "<id|slug>",                      "remove from registry (must be stopped)"],
+    ["rm",         "<id|slug> [-y]",                 "delete model files from disk and remove from registry (must be stopped)"],
     ["sync",       "",                               "manually rewrite pi catalog"],
     ["router",     "[--host H] [--port P] [--verbose]",   "run the athanor ingress server in the foreground"],
     ["config",     "",                               "print config and its path"],
@@ -172,7 +172,12 @@ export async function runCli(argv: string[]): Promise<boolean> {
     case "expose":      cmdExpose(required(rest[0], "id|slug"), true); return true
     case "hide":        cmdExpose(required(rest[0], "id|slug"), false); return true
     case "flavor":      cmdFlavor(required(rest[0], "id|slug"), required(rest[1], "lm|vlm")); return true
-    case "rm":          cmdRm(required(rest[0], "id|slug")); return true
+    case "rm": {
+      const yes = rest.includes("-y") || rest.includes("--yes")
+      const target = rest.find(a => a !== "-y" && a !== "--yes")
+      await cmdRm(required(target, "id|slug"), { yes })
+      return true
+    }
     case "sync":        await cmdSync(); return true
     case "router": {
       const host = getFlag(rest, "--host")

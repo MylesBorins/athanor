@@ -121,7 +121,16 @@ function estimateActiveParams(entry: ModelEntry, totalParams: number): number {
     if (norm !== undefined) return norm
   }
   if (entry.isMoe) {
-    // For Mixture of Experts, typically 20-25% of parameters are active per token.
+    if (
+      entry.expertCount !== undefined &&
+      entry.expertUsedCount !== undefined &&
+      entry.expertCount > 0 &&
+      entry.expertUsedCount > 0 &&
+      entry.expertUsedCount <= entry.expertCount
+    ) {
+      return totalParams * (entry.expertUsedCount / entry.expertCount)
+    }
+    // For Mixture of Experts without expert counts, typically 20-25% of parameters are active per token.
     return totalParams * 0.25
   }
   return totalParams
