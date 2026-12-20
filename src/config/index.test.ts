@@ -216,5 +216,21 @@ describe("Config", () => {
       expect(spy).toHaveBeenCalledWith("Invalid config.router.host; using default")
       spy.mockRestore()
     })
+
+    it("parses human-readable mlx.promptCacheBytes strings like '8gb' and '512mb'", () => {
+      fs.writeFileSync(
+        PATHS.config,
+        JSON.stringify({ mlx: { promptCacheBytes: "8gb" } }),
+        "utf8"
+      )
+      expect(loadConfig().mlx.promptCacheBytes).toBe(8 * 1024 ** 3)
+
+      fs.writeFileSync(
+        PATHS.config,
+        JSON.stringify({ mlx: { promptCacheBytes: "512mb" } }),
+        "utf8"
+      )
+      expect(loadConfig().mlx.promptCacheBytes).toBe(512 * 1024 ** 2)
+    })
   })
 })

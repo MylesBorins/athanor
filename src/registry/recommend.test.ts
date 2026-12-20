@@ -367,4 +367,34 @@ describe("buildRecommendation", () => {
     })
     expect(estimateFootprintGiB(noOffload, 32768)).toBeGreaterThan(estimateFootprintGiB(qwen4, 32768) + 10)
   })
+
+  it("derives MoE active parameters from expertUsedCount / expertCount rather than treating expert count as billions", () => {
+    const qwen3Moe = modelEntry({
+      id: "mlx-community/Qwen3-30B-A3B-4bit",
+      runtime: "mlx",
+      sizeBytes: 17 * 1024 ** 3,
+      paramCount: 30_000_000_000,
+      isMoe: true,
+      expertCount: 128,
+      expertUsedCount: 8,
+      metadataSource: "mlx_config"
+    })
+    const rec = buildRecommendation(qwen3Moe, machineProfile(32))
+    // 30B * (8/128) = ~1.875B -> rounds to ~2B active, NOT ~8B active
+    expect(rec.explanation).toContain("~2B active params per token (30B stored)")
+
+    const mixtral = modelEntry({
+      id: "mlx-community/Mixtral-8x7B-4bit",
+      runtime: "mlx",
+      sizeBytes: 25 * 1024 ** 3,
+      paramCount: 48_000_000_000,
+      isMoe: true,
+      expertCount: 8,
+      expertUsedCount: 2,
+      metadataSource: "mlx_config"
+    })
+    const mixtralRec = buildRecommendation(mixtral, machineProfile(48))
+    // 48B * (2/8) = 12B active, NOT 2B active
+    expect(mixtralRec.explanation).toContain("~12B active params per token (48B stored)")
+  })
 })

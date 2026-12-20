@@ -1095,6 +1095,163 @@ describe("startRouter", () => {
     await stopRouter()
     await upstream.close()
   })
+
+  it("coalesces onto supervisor.start when target is currently starting instead of stopping it", async () => {
+    const upstream = await startUpstream()
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 0 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [{
+        id: "mlx-community/ColdModel",
+        slug: "cold-model",
+        path: "/cache/cold",
+        runtime: "mlx",
+        source: { type: "hf", repo: "mlx-community/ColdModel" },
+        port: upstream.port,
+        publish: true,
+        addedAt: 0
+      }]
+    }))
+    const stopMock = vi.fn(async () => true)
+    const startMock = vi.fn(async () => ({
+      id: "mlx-community/ColdModel",
+      slug: "cold-model",
+      runtime: "mlx" as const,
+      port: upstream.port,
+      pid: process.pid,
+      startedAt: Date.now(),
+      status: "running" as const,
+      logFile: ""
+    }))
+    vi.doMock("../supervisor/index.js", () => ({
+      supervisor: {
+        ready: vi.fn(async () => {}),
+        get: () => ({
+          id: "mlx-community/ColdModel",
+          slug: "cold-model",
+          runtime: "mlx",
+          port: 1, // not listening yet while starting
+          pid: process.pid,
+          startedAt: Date.now(),
+          status: "starting",
+          logFile: ""
+        }),
+        list: () => [],
+        start: startMock,
+        stop: stopMock,
+        stopAll: vi.fn(),
+        restart: vi.fn()
+      }
+    }))
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const server = startRouter()
+    await new Promise<void>(resListen => server!.once("listening", resListen))
+    const address = server!.address() as AddressInfo
+
+    const res = await fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mlx-community/ColdModel", messages: [{ role: "user", content: "hi" }] })
+    })
+    expect(res.status).toBe(200)
+    expect(startMock).toHaveBeenCalledTimes(1)
+    expect(stopMock).not.toHaveBeenCalled()
+
+    await stopRouter()
+    await upstream.close()
+  })
+
+  it("aborts upstream prefill request when client disconnects before response headers", async () => {
+    let upstreamAborted = false
+    let releaseUpstream!: () => void
+    const upstreamStarted = new Promise<void>(resolve => {
+      releaseUpstream = resolve
+    })
+    const slowUpstream = http.createServer((req, res) => {
+      if (req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ data: [{ id: "mlx-community/SlowPrefill" }] }))
+        return
+      }
+      req.on("close", () => {
+        if (!res.writableEnded) upstreamAborted = true
+      })
+      releaseUpstream()
+      // Hold response open to simulate long prefill
+    })
+    await new Promise<void>(resolve => slowUpstream.listen(0, "127.0.0.1", resolve))
+    const slowPort = (slowUpstream.address() as AddressInfo).port
+
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 0 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [{
+        id: "mlx-community/SlowPrefill",
+        slug: "slow-prefill",
+        path: "/cache/slow",
+        runtime: "mlx",
+        source: { type: "hf", repo: "mlx-community/SlowPrefill" },
+        port: slowPort,
+        publish: true,
+        addedAt: 0
+      }]
+    }))
+    vi.doMock("../supervisor/index.js", () => ({
+      supervisor: {
+        ready: vi.fn(async () => {}),
+        get: () => ({ port: slowPort }),
+        list: () => [],
+        start: vi.fn(),
+        stop: vi.fn(),
+        stopAll: vi.fn(),
+        restart: vi.fn()
+      }
+    }))
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const server = startRouter()
+    await new Promise<void>(resListen => server!.once("listening", resListen))
+    const address = server!.address() as AddressInfo
+
+    const clientAbort = new AbortController()
+    const fetchPromise = fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mlx-community/SlowPrefill", messages: [{ role: "user", content: "long prompt" }] }),
+      signal: clientAbort.signal
+    }).catch(() => null)
+
+    await upstreamStarted
+    clientAbort.abort()
+    await fetchPromise
+
+    const deadline = Date.now() + 2000
+    while (!upstreamAborted && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+    expect(upstreamAborted).toBe(true)
+
+    slowUpstream.closeAllConnections()
+    await new Promise<void>(resolve => slowUpstream.close(() => resolve()))
+    await stopRouter()
+  })
 })
 
 

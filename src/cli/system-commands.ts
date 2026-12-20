@@ -33,10 +33,21 @@ const ENTER_ALT_SCREEN = "\x1b[?1049h"
 const LEAVE_ALT_SCREEN = "\x1b[?1049l"
 const HIDE_CURSOR = "\x1b[?25l"
 const SHOW_CURSOR = "\x1b[?25h"
+const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1000l"
 
 async function runSearchTui(opts: SearchCmdOpts): Promise<void> {
   process.stdout.write(ENTER_ALT_SCREEN + HIDE_CURSOR)
-  const restore = (): void => { process.stdout.write(SHOW_CURSOR + LEAVE_ALT_SCREEN) }
+  let restored = false
+  const restore = (): void => {
+    if (restored) return
+    restored = true
+    try {
+      process.stdout.write(DISABLE_MOUSE + SHOW_CURSOR + LEAVE_ALT_SCREEN)
+    } catch {
+      /* stdout may be closed */
+    }
+  }
+  process.on("exit", restore)
   let finalMessage: string | undefined
   const instance = render(
     React.createElement(SearchBrowser, {
@@ -47,9 +58,19 @@ async function runSearchTui(opts: SearchCmdOpts): Promise<void> {
     }),
     { exitOnCtrlC: true }
   )
+  const onSignal = (): void => {
+    instance.unmount()
+    restore()
+    process.exit(0)
+  }
+  process.on("SIGTERM", onSignal)
+  process.on("SIGHUP", onSignal)
   try {
     await instance.waitUntilExit()
   } finally {
+    process.off("SIGTERM", onSignal)
+    process.off("SIGHUP", onSignal)
+    process.off("exit", restore)
     restore()
   }
   if (finalMessage) ok(finalMessage)

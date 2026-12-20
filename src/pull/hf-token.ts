@@ -25,19 +25,15 @@ function resolve(): string | undefined {
   const envToken = process.env.HF_TOKEN ?? process.env.HUGGING_FACE_HUB_TOKEN
   if (envToken) return envToken.trim() || undefined
 
-  const candidates = [
-    process.env.HF_TOKEN_PATH,
-    process.env.HF_HOME ? path.join(process.env.HF_HOME, "token") : undefined,
-    path.join(os.homedir(), ".cache", "huggingface", "token")
-  ].filter((p): p is string => Boolean(p && p.trim()))
+  const tokenPath = process.env.HF_TOKEN_PATH?.trim()
+    || (process.env.HF_HOME?.trim() ? path.join(process.env.HF_HOME.trim(), "token") : undefined)
+    || path.join(os.homedir(), ".cache", "huggingface", "token")
 
-  for (const tokenPath of candidates) {
-    try {
-      const content = fs.readFileSync(tokenPath, "utf8").trim()
-      if (content) return content
-    } catch {
-      // try next location
-    }
+  try {
+    const content = fs.readFileSync(tokenPath, "utf8").trim()
+    if (content) return content
+  } catch {
+    // missing or unreadable token file
   }
   return undefined
 }

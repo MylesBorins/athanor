@@ -96,7 +96,7 @@ athanor formulas [delete <name>] list or manage custom formulas in library
 athanor flavor   <slug> lm|vlm   switch MLX runtime flavor (lm = text, vlm = vision)
 athanor expose   <id|slug>       include model in pi-agent catalog
 athanor hide     <id|slug>       remove model from pi-agent catalog
-athanor rm       <id|slug>       remove model from registry (must be stopped)
+athanor rm       <id|slug> [-y]  delete model files from disk and remove from registry (must be stopped)
 athanor sync                     manually rewrite pi-agent catalog
 athanor router   [--port P]      run the ingress server in the foreground
 athanor config                   print resolved configuration and file paths
@@ -117,7 +117,7 @@ athanor telemetry [<slug>|clear] view historical generation throughput and metri
 | `r` | Restart highlighted model |
 | `k` | Force kill highlighted model process |
 | `P` | Toggle pi-agent visibility (`expose` / `hide`) |
-| `d` | Remove entry from registry (must be stopped) |
+| `d` | Delete model files from disk and remove from registry (must be stopped) |
 | `D` | Open Downloads modal |
 | `s` | Rescan models from cache |
 | `p` | Open Pull modal to download a model |

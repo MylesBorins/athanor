@@ -68,11 +68,21 @@ async function main(): Promise<void> {
   startControlApi({ silent: true })
   await reconcileIngressForCurrentState()
 
+  const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1000l"
   if (!devTui) process.stdout.write(ENTER_ALT_SCREEN + CLEAR_SCREEN + HIDE_CURSOR)
   else process.stdout.write(CLEAR_SCREEN)
+  let restored = false
   const restore = (): void => {
-    if (!devTui) process.stdout.write(SHOW_CURSOR + LEAVE_ALT_SCREEN)
+    if (restored) return
+    restored = true
+    try {
+      if (!devTui) process.stdout.write(DISABLE_MOUSE + SHOW_CURSOR + LEAVE_ALT_SCREEN)
+      else process.stdout.write(DISABLE_MOUSE)
+    } catch {
+      /* stdout may be closed */
+    }
   }
+  process.on("exit", restore)
 
   const instance = render(<App initialMessage={initialMessage} />, {
     exitOnCtrlC: true
@@ -88,18 +98,21 @@ async function main(): Promise<void> {
     ])
   }
 
-  const shutdown = async (reason: "SIGINT" | "SIGTERM"): Promise<void> => {
+  let exiting = false
+  const shutdown = async (reason: "SIGINT" | "SIGTERM" | "SIGHUP" | "exit"): Promise<void> => {
+    if (exiting) return
+    exiting = true
     devLog(`shutdown ${reason}`)
-    instance.unmount()
+    if (reason !== "exit") instance.unmount()
     await stopServers()
     restore()
     process.exit(0)
   }
   process.on("SIGINT", () => { void shutdown("SIGINT") })
   process.on("SIGTERM", () => { void shutdown("SIGTERM") })
+  process.on("SIGHUP", () => { void shutdown("SIGHUP") })
   instance.waitUntilExit().then(() => {
-    devLog("exit ink")
-    stopServers().finally(() => { restore(); process.exit(0) })
+    void shutdown("exit")
   })
 }
 

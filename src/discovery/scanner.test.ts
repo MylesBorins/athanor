@@ -51,7 +51,8 @@ describe("discovery scanner metadata helpers", () => {
       trainedContextLength: 32768,
       quantization: "4-bit",
       isMoe: true,
-      activeParams: 2,
+      expertCount: 8,
+      expertUsedCount: 2,
       metadataSource: "mlx_config"
     })
   })
@@ -251,9 +252,24 @@ describe("discovery scanner metadata helpers", () => {
     }
     expect(getRuntimeForModel(fakeModel)).toBe("mlx")
 
-    // getModelByPath scans and searches
-    const found = getModelByPath("/nonexistent/model/path")
-    expect(found).toBeUndefined()
+    const prevConfig = fs.existsSync(PATHS.config)
+      ? fs.readFileSync(PATHS.config, "utf8")
+      : null
+    fs.writeFileSync(PATHS.config, JSON.stringify({
+      modelDirs: { mlx: path.join(tmp, "mlx-empty"), llama: path.join(tmp, "llama-empty") }
+    }))
+
+    try {
+      // getModelByPath scans configured modelDirs and searches
+      const found = getModelByPath("/nonexistent/model/path")
+      expect(found).toBeUndefined()
+    } finally {
+      if (prevConfig === null) {
+        try { fs.unlinkSync(PATHS.config) } catch { /* absent */ }
+      } else {
+        fs.writeFileSync(PATHS.config, prevConfig)
+      }
+    }
   })
 
   it("extracts MLX GQA attention heads and calculates gqaRatio", () => {
@@ -345,7 +361,9 @@ describe("discovery scanner metadata helpers", () => {
     expect(meta.gqaRatio).toBe(0.125)
     expect(meta.isMoe).toBe(true)
     expect(meta.paramCount).toBe(70000000000)
-    expect(meta.activeParams).toBe(2)
+    expect(meta.expertCount).toBe(8)
+    expect(meta.expertUsedCount).toBe(2)
+    expect("activeParams" in meta).toBe(false)
     expect(meta.metadataSource).toBe("gguf_header")
   })
 

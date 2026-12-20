@@ -139,6 +139,8 @@ function mergeDuplicateEntries(primary: ModelEntry, donor: ModelEntry): void {
   if (donor.paramCount !== undefined) primary.paramCount = donor.paramCount
   if (donor.isMoe !== undefined) primary.isMoe = donor.isMoe
   if (donor.activeParams !== undefined) primary.activeParams = donor.activeParams
+  if (donor.expertCount !== undefined) primary.expertCount = donor.expertCount
+  if (donor.expertUsedCount !== undefined) primary.expertUsedCount = donor.expertUsedCount
   if (donor.metadataSource !== undefined) primary.metadataSource = donor.metadataSource
   mergeUserOwnedFields(primary, donor)
 }

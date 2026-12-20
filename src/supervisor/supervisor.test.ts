@@ -507,5 +507,56 @@ describe("Supervisor lifecycle events", () => {
     sup.emit("stopped", "test/3")
     expect(regularCalled).toBe(2)
   })
+
+  it("serializes concurrent starts for different models under single-active policy", async () => {
+    const sup = await loadSupervisor()
+    const [a, b] = await Promise.all([
+      sup.start(entry(18106, "concurrent/a")),
+      sup.start(entry(18107, "concurrent/b"))
+    ])
+    try {
+      // Only the second model should remain running under single-active
+      expect(sup.list()).toHaveLength(1)
+      expect(sup.get("concurrent/a")).toBeUndefined()
+      expect(sup.get("concurrent/b")?.pid).toBe(b.pid)
+      expect(pidAlive(a.pid)).toBe(false)
+      expect(pidAlive(b.pid)).toBe(true)
+    } finally {
+      await sup.stop("concurrent/b")
+      try { process.kill(a.pid) } catch { /* already gone */ }
+    }
+  }, 20_000)
+
+  it("does not double-close stdout log fd when startup times out", async () => {
+    const deadCmd = {
+      cmd: process.execPath,
+      args: ["-e", `
+const t = setTimeout(() => {}, 5000)
+process.on("SIGTERM", () => { clearTimeout(t); process.exit(0) })
+`]
+    }
+    const actualFs = await vi.importActual<typeof import("fs")>("fs")
+    const closedFds: number[] = []
+    vi.doMock("fs", () => ({
+      ...actualFs,
+      closeSync: (fd: number) => {
+        closedFds.push(fd)
+        return actualFs.closeSync(fd)
+      }
+    }))
+    const e = entry(18108, "fd-test/model")
+    try {
+      const sup = await loadSupervisor({
+        customCmd: deadCmd,
+        config: { startupTimeoutMs: 200, healthPollIntervalMs: 50 }
+      })
+      await expect(sup.start(e)).rejects.toThrow(/did not become healthy/)
+      // closeSync should be called at most once for the spawned log fd (never a second time in catch)
+      expect(closedFds.length).toBeGreaterThan(0)
+      expect(closedFds.length).toBe(new Set(closedFds).size)
+    } finally {
+      vi.doUnmock("fs")
+    }
+  }, 10_000)
 })
 

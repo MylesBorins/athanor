@@ -104,15 +104,10 @@ export function useMouseWheel(opts: UseMouseWheelOpts): React.MutableRefObject<n
       try { stdout.write(disable) } catch { /* stdout may be closed */ }
     }
     process.on("exit", cleanup)
-    const onSignal = (): void => { cleanup(); process.exit(0) }
-    process.on("SIGTERM", onSignal)
-    process.on("SIGHUP", onSignal)
 
     return () => {
       stdin.off("data", handler)
       process.off("exit", cleanup)
-      process.off("SIGTERM", onSignal)
-      process.off("SIGHUP", onSignal)
       cleanup()
     }
   }, [stdin, stdout, setRawMode, isRawModeSupported, setLogScroll, setSelectedIdx])
