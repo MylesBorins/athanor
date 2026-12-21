@@ -1252,6 +1252,181 @@ describe("startRouter", () => {
     await new Promise<void>(resolve => slowUpstream.close(() => resolve()))
     await stopRouter()
   })
+
+  it("rewrites model field to runtimeModelId(entry) when resolved via slug fallback (Invariant #5)", async () => {
+    const captured: { body?: Record<string, unknown> } = {}
+    const upstream = await new Promise<{ port: number; close: () => Promise<void> }>(resolve => {
+      const server = http.createServer((req, res) => {
+        if (req.url === "/v1/models") {
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify({ data: [{ id: "mlx-community/RewriteTarget" }] }))
+          return
+        }
+        let body = ""
+        req.on("data", chunk => { body += chunk })
+        req.on("end", () => {
+          captured.body = JSON.parse(body) as Record<string, unknown>
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify({ ok: true }))
+        })
+      })
+      server.listen(0, "127.0.0.1", () => {
+        const port = (server.address() as AddressInfo).port
+        resolve({
+          port,
+          close: () => new Promise<void>((resClose, rej) => server.close(err => err ? rej(err) : resClose()))
+        })
+      })
+    })
+
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 0 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [{
+        id: "mlx-community/RewriteTarget",
+        slug: "rewrite-target",
+        path: "/cache/rewrite-target",
+        runtime: "mlx",
+        source: { type: "hf", repo: "mlx-community/RewriteTarget" },
+        port: upstream.port,
+        publish: true,
+        addedAt: 0
+      }]
+    }))
+    vi.doMock("../supervisor/index.js", () => ({
+      supervisor: {
+        ready: vi.fn(async () => {}),
+        get: () => ({ port: upstream.port, status: "running", pid: process.pid }),
+        list: () => [],
+        start: vi.fn(),
+        stop: vi.fn(),
+        stopAll: vi.fn(),
+        restart: vi.fn()
+      }
+    }))
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const server = startRouter({ silent: true })
+    await new Promise<void>(resListen => server!.once("listening", resListen))
+    const address = server!.address() as AddressInfo
+
+    const res = await fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "rewrite-target", messages: [{ role: "user", content: "hi" }] })
+    })
+    expect(res.status).toBe(200)
+    expect(captured.body?.model).toBe("mlx-community/RewriteTarget")
+
+    await stopRouter()
+    await upstream.close()
+  })
+
+  it("rejects non-loopback Origin and Host headers with 403 and oversized bodies with 413", async () => {
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 0 }
+        })
+      }
+    })
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const server = startRouter({ silent: true })
+    await new Promise<void>(resListen => server!.once("listening", resListen))
+    const address = server!.address() as AddressInfo
+
+    const badOrigin = await fetch(`http://127.0.0.1:${address.port}/health`, {
+      headers: { origin: "https://evil.example" }
+    })
+    expect(badOrigin.status).toBe(403)
+
+    const okOrigin = await fetch(`http://127.0.0.1:${address.port}/health`, {
+      headers: { origin: "http://localhost:3000" }
+    })
+    expect(okOrigin.status).toBe(200)
+
+    // Send raw HTTP request with spoofed Host header (DNS rebinding)
+    const badHostStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({
+        host: "127.0.0.1",
+        port: address.port,
+        path: "/health",
+        method: "GET",
+        headers: { Host: "evil.example:40879" }
+      }, res => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on("error", reject)
+      req.end()
+    })
+    expect(badHostStatus).toBe(403)
+
+    // Oversized Content-Length (> 50 MiB) -> 413
+    const tooLargeStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({
+        host: "127.0.0.1",
+        port: address.port,
+        path: "/v1/chat/completions",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(51 * 1024 * 1024)
+        }
+      }, res => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on("error", reject)
+      req.end()
+    })
+    expect(tooLargeStatus).toBe(413)
+
+    await stopRouter()
+  })
+
+  it("handles EADDRINUSE without crashing and clears current server", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const blocker = http.createServer()
+    await new Promise<void>(resolve => blocker.listen(0, "127.0.0.1", resolve))
+    const occupiedPort = (blocker.address() as AddressInfo).port
+
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: occupiedPort }
+        })
+      }
+    })
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const s1 = startRouter({ silent: true })
+    await new Promise<void>(resolve => s1!.once("error", () => resolve()))
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("EADDRINUSE"))
+
+    // After error clears current, startRouter on a free port succeeds
+    const s2 = startRouter({ silent: true, port: 0 })
+    expect(s2).not.toBe(s1)
+    await new Promise<void>(resolve => s2!.once("listening", resolve))
+
+    await stopRouter()
+    await new Promise<void>(resolve => blocker.close(() => resolve()))
+  })
 })
 
 

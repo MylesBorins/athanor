@@ -124,7 +124,7 @@ export async function runCli(argv: string[]): Promise<boolean> {
       await cmdSearch(parseSearchOpts(rest)); return true
     case "trending":
       await cmdSearch({ ...parseSearchOpts(rest), sort: "trending" }); return true
-    case "show":        cmdShow(required(rest[0], "id|slug")); return true
+    case "show":        await cmdShow(required(rest[0], "id|slug")); return true
     case "snippet":     cmdSnippet(required(rest[0], "id|slug")); return true
     case "formulas":
     case "recipes": {
@@ -171,7 +171,7 @@ export async function runCli(argv: string[]): Promise<boolean> {
     }
     case "expose":      cmdExpose(required(rest[0], "id|slug"), true); return true
     case "hide":        cmdExpose(required(rest[0], "id|slug"), false); return true
-    case "flavor":      cmdFlavor(required(rest[0], "id|slug"), required(rest[1], "lm|vlm")); return true
+    case "flavor":      await cmdFlavor(required(rest[0], "id|slug"), required(rest[1], "lm|vlm")); return true
     case "rm": {
       const yes = rest.includes("-y") || rest.includes("--yes")
       const target = rest.find(a => a !== "-y" && a !== "--yes")

@@ -36,11 +36,17 @@ export interface StopModelResult {
 }
 
 export function scanModelsAndReport(): IngestReport {
-  return ingestDiscovered()
+  const report = ingestDiscovered()
+  if ((report.added?.length ?? 0) > 0 || (report.updatedPath?.length ?? 0) > 0) {
+    syncPi({ instances: supervisor.list() })
+  }
+  return report
 }
 
 export async function pullModel(opts: PullOptions): Promise<PullResult> {
-  return pull(opts)
+  const result = await pull(opts)
+  syncPi({ instances: supervisor.list() })
+  return result
 }
 
 // Thin application service layer. Common operator flows should come

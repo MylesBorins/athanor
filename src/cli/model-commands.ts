@@ -186,7 +186,8 @@ export function cmdExpose(idOrSlug: string, expose: boolean): void {
   ok(`${style.bold(entry.slug)} ${tag} ${dim(expose ? "exposed" : "hidden")}`)
 }
 
-export function cmdFlavor(idOrSlug: string, value: string): void {
+export async function cmdFlavor(idOrSlug: string, value: string): Promise<void> {
+  await supervisor.ready()
   if (value !== "lm" && value !== "vlm") {
     throw new Error(`flavor must be lm or vlm, got ${value}`)
   }
@@ -229,6 +230,7 @@ export async function cmdRm(idOrSlug: string, opts?: { yes?: boolean }): Promise
 }
 
 export async function cmdSync(): Promise<void> {
+  await supervisor.ready()
   const instances = supervisor.list()
   const active = instances[0]
   await syncPiNow(active)
@@ -236,7 +238,8 @@ export async function cmdSync(): Promise<void> {
   ok(`pi sync: ${style.bold(String(n))} model${n === 1 ? "" : "s"} exposed`)
 }
 
-export function cmdShow(idOrSlug: string): void {
+export async function cmdShow(idOrSlug: string): Promise<void> {
+  await supervisor.ready()
   const entry = getModel(idOrSlug)
   if (!entry) throw new Error(`unknown model: ${idOrSlug}`)
   const inst = supervisor.list().find(i => i.id === entry.id)

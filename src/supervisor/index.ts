@@ -31,6 +31,7 @@ export class Supervisor extends EventEmitter {
   private pendingStarts = new Map<string, Promise<ActiveInstance>>()
   private startAbortControllers = new Map<string, AbortController>()
   private startQueue: Promise<void> = Promise.resolve()
+  private ownedPids = new Set<number>()
 
   constructor() {
     super()
@@ -243,9 +244,17 @@ export class Supervisor extends EventEmitter {
         const detail = spawnError ? `: ${(spawnError as Error).message}` : ""
         throw new Error(`Failed to execute '${cmd}'${detail}`)
       }
+      const childPid = proc.pid
+      this.ownedPids.add(childPid)
       proc.unref()
 
       proc.on("exit", (code, signal) => {
+        const tracked = this.instances.get(entry.id)
+        if (tracked && tracked.pid === childPid) {
+          this.instances.delete(entry.id)
+          this.persist()
+        }
+        this.ownedPids.delete(childPid)
         this.emit("exit", entry.id, code, signal)
       })
 
@@ -255,10 +264,10 @@ export class Supervisor extends EventEmitter {
         slug: entry.slug,
         runtime: entry.runtime,
         port: entry.port,
-        pid: proc.pid,
+        pid: childPid,
         startedAt: now,
         status: "starting",
-        logFile: logFilePath(entry.slug, proc.pid),
+        logFile: logFilePath(entry.slug, childPid),
         spawnStartedAt: now,
         spawnedAt: now
       }
@@ -270,14 +279,54 @@ export class Supervisor extends EventEmitter {
       this.instances.set(entry.id, instance)
       this.persist()
 
+      const startupAbort = new AbortController()
+      const onParentAbort = (): void => startupAbort.abort()
+      if (abortSignal.aborted) {
+        startupAbort.abort()
+      } else {
+        abortSignal.addEventListener("abort", onParentAbort, { once: true })
+      }
+
+      let startupErrorHandler: ((err: Error) => void) | null = null
+      let startupExitHandler: ((code: number | null, signal: NodeJS.Signals | null) => void) | null = null
+      const detachStartupListeners = (): void => {
+        if (startupErrorHandler) {
+          proc.off("error", startupErrorHandler)
+          startupErrorHandler = null
+        }
+        if (startupExitHandler) {
+          proc.off("exit", startupExitHandler)
+          startupExitHandler = null
+        }
+      }
+
       const spawnPromise = new Promise<never>((_, reject) => {
         if (spawnError) {
           reject(new Error(`Failed to execute '${cmd}': ${(spawnError as Error).message}`))
-        } else {
-          proc.once("error", err => {
-            reject(new Error(`Failed to execute '${cmd}': ${err.message}`))
-          })
+          return
         }
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          if (abortSignal.aborted) {
+            reject(new Error(`Startup of ${entry.slug} aborted`))
+          } else {
+            const reason = proc.signalCode ? `signal ${proc.signalCode}` : `code ${proc.exitCode}`
+            reject(new Error(`${entry.slug} exited prematurely during startup (${reason})`))
+          }
+          return
+        }
+        startupErrorHandler = (err: Error) => {
+          reject(new Error(`Failed to execute '${cmd}': ${err.message}`))
+        }
+        startupExitHandler = (code: number | null, signal: NodeJS.Signals | null) => {
+          if (abortSignal.aborted) {
+            reject(new Error(`Startup of ${entry.slug} aborted`))
+            return
+          }
+          const reason = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`
+          reject(new Error(`${entry.slug} exited prematurely during startup (${reason})`))
+        }
+        proc.once("error", startupErrorHandler)
+        proc.once("exit", startupExitHandler)
       })
 
       try {
@@ -285,10 +334,11 @@ export class Supervisor extends EventEmitter {
           waitForHealthy(entry.runtime, entry.port, {
             timeoutMs: cfg.supervisor.startupTimeoutMs,
             intervalMs: cfg.supervisor.healthPollIntervalMs,
-            abort: abortSignal
+            abort: startupAbort.signal
           }),
           spawnPromise
         ])
+        detachStartupListeners()
         instance.status = "running"
         instance.healthyAt = Date.now()
         this.persist()
@@ -296,11 +346,16 @@ export class Supervisor extends EventEmitter {
         this.emit("running", instance)
         return instance
       } catch (err) {
-        instance.status = "error"
-        instance.exitReason = String(err)
-        this.persist()
-        await this.killPid(proc.pid)
+        detachStartupListeners()
+        startupAbort.abort()
+        await this.killPid(childPid)
+        if (this.instances.get(entry.id)?.pid === childPid) {
+          this.instances.delete(entry.id)
+          this.persist()
+        }
         throw err
+      } finally {
+        abortSignal.removeEventListener("abort", onParentAbort)
       }
     } catch (err) {
       if (!logFdClosed) {
@@ -336,6 +391,17 @@ export class Supervisor extends EventEmitter {
       this.emit("stopped", id)
       return true
     }
+    // For PIDs loaded from persisted state that this Supervisor did not
+    // spawn, confirm the runtime is still answering on its port before
+    // signaling so we do not kill a recycled PID.
+    if (!this.ownedPids.has(inst.pid)) {
+      if (!(await probeHealth(inst.runtime, inst.port, 400))) {
+        this.instances.delete(id)
+        this.persist()
+        this.emit("stopped", id)
+        return true
+      }
+    }
     // Wait briefly for any router-proxied streams targeting this model
     // to finish, so SSE clients aren't cut mid-token. Bounded by
     // config.router.drainTimeoutMs (0 disables). No-op when the router
@@ -365,16 +431,40 @@ export class Supervisor extends EventEmitter {
     return this.start(entry)
   }
 
+  private signalProcess(pid: number, signal: NodeJS.Signals): void {
+    try {
+      process.kill(-pid, signal)
+    } catch {
+      try {
+        process.kill(pid, signal)
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+
   private async killPid(pid: number, timeoutMs = 5000): Promise<void> {
     if (!Number.isInteger(pid) || pid <= 0) return
-    if (!pidAlive(pid)) return
-    try { process.kill(pid, "SIGTERM") } catch { /* already gone */ }
+    if (!pidAlive(pid)) {
+      this.ownedPids.delete(pid)
+      return
+    }
+    this.signalProcess(pid, "SIGTERM")
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 100))
-      if (!pidAlive(pid)) return
+      if (!pidAlive(pid)) {
+        this.ownedPids.delete(pid)
+        return
+      }
     }
-    try { process.kill(pid, "SIGKILL") } catch { /* raced with exit */ }
+    this.signalProcess(pid, "SIGKILL")
+    const killDeadline = Date.now() + 500
+    while (Date.now() < killDeadline) {
+      if (!pidAlive(pid)) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    this.ownedPids.delete(pid)
   }
 }
 

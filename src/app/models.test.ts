@@ -643,21 +643,40 @@ describe("app model service", () => {
     expect(removeModel).toHaveBeenCalledWith("mlx-community/A")
   })
 
-  it("scanModelsAndReport delegates to ingestDiscovered", async () => {
-    const ingestDiscovered = vi.fn(() => ({ discovered: 2, registered: 1, removed: 0 }))
+  it("scanModelsAndReport delegates to ingestDiscovered and syncs pi when models change", async () => {
+    const ingestDiscovered = vi.fn(() => ({ added: [entry()], updatedPath: [], unchanged: 1 }))
+    const syncPi = vi.fn()
     vi.doMock("../discovery/ingest.js", () => ({ ingestDiscovered }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi }))
     const { scanModelsAndReport } = await import("./models.js")
-    expect(scanModelsAndReport()).toEqual({ discovered: 2, registered: 1, removed: 0 })
+    expect(scanModelsAndReport()).toEqual({ added: [entry()], updatedPath: [], unchanged: 1 })
     expect(ingestDiscovered).toHaveBeenCalled()
+    expect(syncPi).toHaveBeenCalledWith({ instances: [] })
   })
 
-  it("pullModel delegates to pull", async () => {
+  it("scanModelsAndReport skips syncPi when nothing was added or path-updated", async () => {
+    const ingestDiscovered = vi.fn(() => ({ added: [], updatedPath: [], unchanged: 2 }))
+    const syncPi = vi.fn()
+    vi.doMock("../discovery/ingest.js", () => ({ ingestDiscovered }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi }))
+    const { scanModelsAndReport } = await import("./models.js")
+    expect(scanModelsAndReport()).toEqual({ added: [], updatedPath: [], unchanged: 2 })
+    expect(syncPi).not.toHaveBeenCalled()
+  })
+
+  it("pullModel delegates to pull and syncs pi", async () => {
     const pull = vi.fn(async () => ({ success: true, repo: "test/repo" }))
+    const syncPi = vi.fn()
     vi.doMock("../pull/hf.js", () => ({ pull }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi }))
     const { pullModel } = await import("./models.js")
     const res = await pullModel({ repo: "test/repo" } as any)
     expect(res).toEqual({ success: true, repo: "test/repo" })
     expect(pull).toHaveBeenCalledWith({ repo: "test/repo" })
+    expect(syncPi).toHaveBeenCalledWith({ instances: [] })
   })
 
   it("startModel throws when model is unknown", async () => {
