@@ -113,6 +113,7 @@ describe("binaryVersion", () => {
 describe("binaryUpdateStatus", () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   function mockSpawn(stdout: string, exitCode: number = 0) {
@@ -127,17 +128,30 @@ describe("binaryUpdateStatus", () => {
     })
   }
 
+  function mockPypiFetch(version: string | null, status = 200) {
+    const fn = vi.fn(async () => new Response(
+      version ? JSON.stringify({ info: { version } }) : JSON.stringify({}),
+      { status, headers: { "Content-Type": "application/json" } }
+    ))
+    vi.stubGlobal("fetch", fn)
+    return fn
+  }
+
   it("detects outdated mlx_lm.server when PyPI has a newer version", async () => {
-    mockSpawn("0.22.0\n", 0)
+    const fetchSpy = mockPypiFetch("0.22.0")
     const status = await binaryUpdateStatus("mlx_lm.server", "0.21.0")
     expect(status).not.toBeNull()
     expect(status?.latest).toBe("0.22.0")
     expect(status?.outdated).toBe(true)
     expect(status?.hint).toBe("uv tool upgrade mlx-lm")
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "https://pypi.org/pypi/mlx-lm/json",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
   })
 
   it("detects up-to-date mlx_vlm.server when installed version matches PyPI", async () => {
-    mockSpawn("0.1.5\n", 0)
+    mockPypiFetch("0.1.5")
     const status = await binaryUpdateStatus("mlx_vlm.server", "0.1.5")
     expect(status).not.toBeNull()
     expect(status?.latest).toBe("0.1.5")
@@ -146,10 +160,14 @@ describe("binaryUpdateStatus", () => {
   })
 
   it("detects hf status", async () => {
-    mockSpawn("0.30.0\n", 0)
+    const fetchSpy = mockPypiFetch("0.30.0")
     const status = await binaryUpdateStatus("hf", "0.29.0")
     expect(status?.outdated).toBe(true)
     expect(status?.hint).toBe("uv tool upgrade hf")
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "https://pypi.org/pypi/huggingface-hub/json",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
   })
 
   it("detects llama-server status from brew info JSON", async () => {
@@ -163,10 +181,12 @@ describe("binaryUpdateStatus", () => {
     expect(status?.hint).toBe("brew upgrade llama.cpp")
   })
 
-  it("returns null when spawn fails or exits with non-zero code", async () => {
-    mockSpawn("", 1)
-    const status = await binaryUpdateStatus("mlx_lm.server", "0.21.0")
-    expect(status).toBeNull()
+  it("returns null when PyPI returns non-OK or fetch rejects", async () => {
+    mockPypiFetch(null, 503)
+    expect(await binaryUpdateStatus("mlx_lm.server", "0.21.0")).toBeNull()
+
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("timeout") }))
+    expect(await binaryUpdateStatus("mlx_lm.server", "0.21.0")).toBeNull()
   })
 
   it("returns null when brew info output is invalid JSON or has no stable version", async () => {

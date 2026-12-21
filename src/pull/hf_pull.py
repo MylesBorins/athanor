@@ -10,13 +10,31 @@
 # huggingface_hub goes to stderr and the parent surfaces it as log
 # lines. Exit 0 on success, 1 on download error, 2 on import error.
 import json
+import math
 import os
 import sys
+import threading
+import time
+
+_EMIT_LOCK = threading.Lock()
+_PROGRESS_INTERVAL_S = 0.1
+
+
+def _sanitize_json(value):
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(v) for v in value]
+    return value
 
 
 def emit(**kw):
-    sys.stdout.write(json.dumps(kw) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(_sanitize_json(kw), allow_nan=False) + "\n"
+    with _EMIT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def _install_tqdm_class():
@@ -28,23 +46,34 @@ def _install_tqdm_class():
         # We emit both; the parent filters on `unit` to decide what to
         # render.
         def __init__(self, *a, **kw):
+            self._last_progress_emit = 0.0
             super().__init__(*a, **kw)
-            emit(
-                type="begin",
-                file=self.desc or "",
-                total=self.total,
-                unit=self.unit,
-            )
+            if not self.disable:
+                emit(
+                    type="begin",
+                    file=self.desc or "",
+                    total=self.total,
+                    unit=self.unit,
+                )
 
         def update(self, n=1):
-            super().update(n)
-            self._emit_progress()
+            res = super().update(n)
+            if not self.disable:
+                self._emit_progress()
+            return res
 
         def refresh(self, *a, **kw):
-            super().refresh(*a, **kw)
-            self._emit_progress()
+            res = super().refresh(*a, **kw)
+            if not self.disable:
+                self._emit_progress()
+            return res
 
-        def _emit_progress(self):
+        def _emit_progress(self, force=False):
+            now = time.monotonic()
+            completed = self.total is not None and self.n >= self.total
+            if not force and not completed and (now - self._last_progress_emit) < _PROGRESS_INTERVAL_S:
+                return
+            self._last_progress_emit = now
             fd = self.format_dict
             emit(
                 type="progress",

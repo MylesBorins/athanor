@@ -25,30 +25,101 @@ describe("parseShebang", () => {
       .toEqual({ kind: "env", name: "python" })
   })
 
-  it("handles leading whitespace and extra args", () => {
-    // Some installers write `#!/path/to/python -u` — we should only
-    // return the interpreter path, ignoring trailing flags.
+  it("handles leading whitespace, extra args, spaces in paths, and env -S flags", () => {
     expect(parseShebang("#!/opt/homebrew/bin/python3 -u"))
       .toEqual({ kind: "abs", interpreter: "/opt/homebrew/bin/python3" })
+    expect(parseShebang("#!/Users/My User/venv/bin/python3"))
+      .toEqual({ kind: "abs", interpreter: "/Users/My User/venv/bin/python3" })
+    expect(parseShebang("#!/Users/My User/venv/bin/python3 -sE"))
+      .toEqual({ kind: "abs", interpreter: "/Users/My User/venv/bin/python3" })
+    expect(parseShebang("#!/usr/bin/env -S python3 -u"))
+      .toEqual({ kind: "env", name: "python3" })
+    expect(parseShebang("#!/usr/bin/env -S FOO=1 python3.12 -u"))
+      .toEqual({ kind: "env", name: "python3.12" })
   })
 
   it("returns null for env shebang with no interpreter name", () => {
     expect(parseShebang("#!/usr/bin/env")).toBeNull()
+    expect(parseShebang("#!/usr/bin/env -S")).toBeNull()
   })
 })
 
 describe("resolvePythonFromShim", () => {
-  it("returns the interpreter named in an abs-path shebang if it exists", () => {
-    // Point at an interpreter we know is installed on this box: the
-    // one running vitest itself. Resolve it through argv0 of the
-    // current process via /usr/bin/env; good enough for a smoke test.
-    const real = process.execPath   // node itself — not a python, but
-                                    // existsSync is all we check here.
+  it("returns the python interpreter named in an abs-path shebang if it exists", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-shim-"))
-    const shim = path.join(tmp, "fake-hf")
-    fs.writeFileSync(shim, `#!${real}\n# rest of file\n`, "utf8")
-    expect(resolvePythonFromShim(shim)).toBe(real)
-    fs.rmSync(tmp, { recursive: true, force: true })
+    try {
+      const fakePy = path.join(tmp, "python3")
+      fs.writeFileSync(fakePy, "#!/bin/sh\n", "utf8")
+      const shim = path.join(tmp, "fake-hf")
+      fs.writeFileSync(shim, `#!${fakePy}\n# rest of file\n`, "utf8")
+      expect(resolvePythonFromShim(shim)).toBe(fakePy)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it("handles spaces in abs-path shebangs", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-shim-"))
+    try {
+      const spacedDir = path.join(tmp, "My Tools", "bin")
+      fs.mkdirSync(spacedDir, { recursive: true })
+      const fakePy = path.join(spacedDir, "python3")
+      fs.writeFileSync(fakePy, "#!/bin/sh\n", "utf8")
+      const shim = path.join(tmp, "fake-hf")
+      fs.writeFileSync(shim, `#!${fakePy} -u\n`, "utf8")
+      expect(resolvePythonFromShim(shim)).toBe(fakePy)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it("handles #!/bin/sh polyglot shims with '''exec' '/path/python'", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-shim-"))
+    try {
+      const spacedDir = path.join(tmp, "uv tools", "bin")
+      fs.mkdirSync(spacedDir, { recursive: true })
+      const fakePy = path.join(spacedDir, "python3.12")
+      fs.writeFileSync(fakePy, "#!/bin/sh\n", "utf8")
+      const shim = path.join(tmp, "hf")
+      fs.writeFileSync(
+        shim,
+        `#!/bin/sh\n'''exec' '${fakePy}' "$0" "$@"\n' '''\nimport sys\n`,
+        "utf8"
+      )
+      expect(resolvePythonFromShim(shim)).toBe(fakePy)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects non-python interpreters such as sh or node", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-shim-"))
+    try {
+      const nodeShim = path.join(tmp, "node-shim")
+      fs.writeFileSync(nodeShim, `#!${process.execPath}\n`, "utf8")
+      expect(resolvePythonFromShim(nodeShim)).toBeNull()
+
+      const shShim = path.join(tmp, "sh-shim")
+      fs.writeFileSync(shShim, "#!/bin/sh\necho hi\n", "utf8")
+      expect(resolvePythonFromShim(shShim)).toBeNull()
+
+      const envShShim = path.join(tmp, "env-sh-shim")
+      fs.writeFileSync(envShShim, "#!/usr/bin/env sh\n", "utf8")
+      expect(resolvePythonFromShim(envShShim)).toBeNull()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects binary files containing NUL bytes", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-shim-"))
+    try {
+      const binFile = path.join(tmp, "hf-bin")
+      fs.writeFileSync(binFile, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x01]))
+      expect(resolvePythonFromShim(binFile)).toBeNull()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 
   it("returns null when the abs interpreter doesn't exist", () => {
@@ -71,14 +142,18 @@ describe("resolvePythonFromShim", () => {
     fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  it("resolves binary name via which for env shebang", () => {
+  it("resolves python3 via which for env and env -S shebangs", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-shim-"))
-    const shim = path.join(tmp, "env-sh-shim")
-    fs.writeFileSync(shim, "#!/usr/bin/env sh\n", "utf8")
-    const resolved = resolvePythonFromShim(shim)
-    expect(resolved).toBeTruthy()
-    expect(fs.existsSync(resolved!)).toBe(true)
-    fs.rmSync(tmp, { recursive: true, force: true })
+    try {
+      const shim = path.join(tmp, "env-py-shim")
+      fs.writeFileSync(shim, "#!/usr/bin/env -S python3 -u\n", "utf8")
+      const resolved = resolvePythonFromShim(shim)
+      expect(resolved).toBeTruthy()
+      expect(path.basename(resolved!)).toMatch(/^python/i)
+      expect(fs.existsSync(resolved!)).toBe(true)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 
   it("returns null for env shebang pointing to non-existent binary", () => {

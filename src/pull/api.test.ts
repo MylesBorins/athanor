@@ -1,9 +1,13 @@
 import { describe, it, expect, afterEach, vi } from "vitest"
 import {
+  encodeRepoId,
   fetchRepoInfo,
   fetchRepoTree,
   inferRuntimeFromRepo,
   listGgufFiles,
+  repoToDirName,
+  validateRelativeFilePath,
+  validateRepoId,
   type HfRepoInfo
 } from "./api.js"
 
@@ -87,6 +91,49 @@ describe("HF api helpers", () => {
     it("throws when the tree endpoint is non-OK", async () => {
       mockFetch({}, false, 401)
       await expect(fetchRepoTree("x/y")).rejects.toThrow(/HF tree 401/)
+    })
+
+    it("encodes repo and tree path segments", async () => {
+      const spy = vi.fn(async (_input: unknown) => ({
+        ok: true, status: 200, json: async () => []
+      } as unknown as Response))
+      global.fetch = spy as unknown as typeof fetch
+      await fetchRepoTree("org/model.v1", "main", "sub dir/with#hash", true)
+      const url = String(spy.mock.calls[0]?.[0])
+      expect(url).toBe("https://huggingface.co/api/models/org/model.v1/tree/main/sub%20dir/with%23hash?recursive=true")
+    })
+  })
+
+  describe("repo and file path validation", () => {
+    it("accepts valid owner/name repo ids and rejects traversal or malformed ids", () => {
+      expect(validateRepoId("mlx-community/Qwen3-4B_4bit.v1")).toEqual({
+        owner: "mlx-community",
+        name: "Qwen3-4B_4bit.v1"
+      })
+      expect(encodeRepoId("org/model")).toBe("org/model")
+      expect(repoToDirName("org/model")).toBe("org--model")
+
+      for (const bad of ["", "noslash", "a/b/c", "../etc", "org/..", "./model", "org/.", "org/bad?x=1", "org/bad#frag", "org/a b"]) {
+        expect(() => validateRepoId(bad)).toThrow(/Invalid Hugging Face repo id/)
+      }
+    })
+
+    it("rejects invalid repo ids before making network requests", async () => {
+      const spy = vi.fn()
+      global.fetch = spy as unknown as typeof fetch
+      await expect(fetchRepoInfo("../etc")).rejects.toThrow(/Invalid Hugging Face repo id/)
+      await expect(fetchRepoTree("a/b/c")).rejects.toThrow(/Invalid Hugging Face repo id/)
+      expect(spy).not.toHaveBeenCalled()
+    })
+
+    it("validates relative file paths and containment inside localDir", () => {
+      expect(validateRelativeFilePath("model.gguf", "/tmp/models")).toBe("model.gguf")
+      expect(validateRelativeFilePath("UD-Q4_K_XL/model-0001-of-0002.gguf", "/tmp/models"))
+        .toBe("UD-Q4_K_XL/model-0001-of-0002.gguf")
+
+      for (const bad of ["", "/abs/path.gguf", "../escape.gguf", "sub/../../escape.gguf", ".", "./model.gguf", "a//b.gguf", "a\0b.gguf"]) {
+        expect(() => validateRelativeFilePath(bad, "/tmp/models")).toThrow(/Invalid file path/)
+      }
     })
   })
 

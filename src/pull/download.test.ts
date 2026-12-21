@@ -167,8 +167,8 @@ describe("runHfDownload", () => {
     // Emit stderr line
     stderr.emit("data", Buffer.from("stderr warning\n"))
 
-    // Exit cleanly
-    proc.emit("exit", 0)
+    // Close cleanly
+    proc.emit("close", 0)
 
     const result = await downloadPromise
     expect(result).toBe("/cache/model")
@@ -194,7 +194,7 @@ describe("runHfDownload", () => {
       vi.mocked(spawn).mockReturnValueOnce(proc as any)
 
       const p = runHfDownload({ repo: "unsloth/Qwen4-35B-A3B-GGUF", localDir })
-      proc.emit("exit", 0)
+      proc.emit("close", 0)
       await p
 
       const spawnCall = vi.mocked(spawn).mock.calls.at(-1)
@@ -231,7 +231,7 @@ describe("runHfDownload", () => {
     ctl.abort()
     expect(killFn).toHaveBeenCalledWith("SIGTERM")
 
-    proc.emit("exit", null)
+    proc.emit("close", null)
     await expect(downloadPromise).rejects.toBeInstanceOf(PullAbortedError)
   })
 
@@ -251,7 +251,7 @@ describe("runHfDownload", () => {
     })
 
     stdout.emit("data", Buffer.from(JSON.stringify({ type: "error", message: "model repo not found" }) + "\n"))
-    proc.emit("exit", 1)
+    proc.emit("close", 1)
 
     await expect(downloadPromise).rejects.toThrow("model repo not found")
   })
@@ -291,7 +291,7 @@ describe("runHfDownload", () => {
     })
 
     stderr.emit("data", Buffer.from("network connection reset\n"))
-    proc.emit("exit", 1)
+    proc.emit("close", 1)
 
     await expect(downloadPromise).rejects.toThrow("network connection reset")
   })
@@ -311,7 +311,7 @@ describe("runHfDownload", () => {
       localDir
     })
 
-    proc.emit("exit", 137)
+    proc.emit("close", 137)
 
     await expect(downloadPromise).rejects.toThrow("hf_pull exited with code 137")
   })
@@ -342,8 +342,46 @@ describe("runHfDownload", () => {
     vi.advanceTimersByTime(3000)
     expect(killFn).toHaveBeenCalledWith("SIGKILL")
 
-    proc.emit("exit", null)
+    proc.emit("close", null)
     await expect(downloadPromise).rejects.toBeInstanceOf(PullAbortedError)
     vi.useRealTimers()
+  })
+
+  it("captures final stdout chunk arriving after exit before close and flushes trailing non-newline line", async () => {
+    const stdout = new EventEmitter()
+    const stderr = new EventEmitter()
+    const proc = Object.assign(new EventEmitter(), {
+      stdout,
+      stderr,
+      kill: vi.fn()
+    })
+    vi.mocked(spawn).mockReturnValueOnce(proc as any)
+
+    const events: any[] = []
+    const downloadPromise = runHfDownload({
+      repo: "mlx-community/Qwen",
+      localDir,
+      onEvent: ev => events.push(ev)
+    })
+
+    // Simulate process exit firing before stdout pipe drains its final frame (without trailing newline)
+    proc.emit("exit", 0)
+    stdout.emit("data", Buffer.from(JSON.stringify({ type: "done", path: "/cache/flushed-model" })))
+    proc.emit("close", 0)
+
+    const result = await downloadPromise
+    expect(result).toBe("/cache/flushed-model")
+    expect(events).toEqual([{ type: "done", path: "/cache/flushed-model" }])
+  })
+
+  it("rejects invalid repo ids and escaping file paths before spawning", async () => {
+    const callsBefore = vi.mocked(spawn).mock.calls.length
+    await expect(
+      runHfDownload({ repo: "../evil", localDir })
+    ).rejects.toThrow(/Invalid Hugging Face repo id/)
+    await expect(
+      runHfDownload({ repo: "org/repo", localDir, file: "../../etc/passwd" })
+    ).rejects.toThrow(/Invalid file path/)
+    expect(vi.mocked(spawn).mock.calls.length).toBe(callsBefore)
   })
 })

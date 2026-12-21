@@ -10,7 +10,10 @@ import { getModelDirs } from "../config/index.js"
 import {
   fetchRepoInfo,
   inferRuntimeFromRepo,
-  listGgufFiles
+  listGgufFiles,
+  repoToDirName,
+  validateRelativeFilePath,
+  validateRepoId
 } from "./api.js"
 import { runHfDownload, resolveMlxSnapshot, type ProgressEvent } from "./download.js"
 import {
@@ -18,9 +21,13 @@ import {
   detectMlxCapabilities,
   isMmprojGguf,
   isMtpSidecarGguf,
-  parseGgufShard,
   pickBestMmproj
 } from "../discovery/scanner.js"
+import {
+  ggufShardGroupKey,
+  parseGgufShardFile,
+  type GgufShardInfo
+} from "../registry/gguf-shards.js"
 
 export { fetchRepoInfo, inferRuntimeFromRepo, listGgufFiles } from "./api.js"
 
@@ -52,11 +59,12 @@ function selectableGgufFiles(ggufs: Array<{ rfilename: string }>): string[] {
   const shardGroups = new Map<string, Array<{ name: string; index: number; total: number }>>()
   const standalone: string[] = []
   for (const name of names) {
-    const shard = parseGgufShard(name)
+    const shard = parseGgufShardFile(name)
     if (shard) {
-      const list = shardGroups.get(shard.prefix) ?? []
+      const key = ggufShardGroupKey(shard)
+      const list = shardGroups.get(key) ?? []
       list.push({ name, index: shard.index, total: shard.total })
-      shardGroups.set(shard.prefix, list)
+      shardGroups.set(key, list)
     } else {
       standalone.push(name)
     }
@@ -78,12 +86,13 @@ function resolveGgufPullPatterns(
   let primaryFile = selectedFile
   let shardFiles = [selectedFile]
 
-  const shard = parseGgufShard(selectedFile)
+  const shard = parseGgufShardFile(selectedFile)
   if (shard) {
+    const groupKey = ggufShardGroupKey(shard)
     const siblings = names
-      .map(name => ({ name, parsed: parseGgufShard(name) }))
-      .filter((x): x is { name: string; parsed: NonNullable<ReturnType<typeof parseGgufShard>> } =>
-        x.parsed !== null && x.parsed.prefix === shard.prefix
+      .map(name => ({ name, parsed: parseGgufShardFile(name) }))
+      .filter((x): x is { name: string; parsed: GgufShardInfo } =>
+        x.parsed !== null && ggufShardGroupKey(x.parsed) === groupKey
       )
       .sort((a, b) => a.parsed.index - b.parsed.index)
     if (siblings.length > 0) {
@@ -104,6 +113,11 @@ function resolveGgufPullPatterns(
 }
 
 export async function pull(opts: PullOptions): Promise<PullResult> {
+  validateRepoId(opts.repo)
+  if (opts.file !== undefined) {
+    validateRelativeFilePath(opts.file)
+  }
+
   const info = await fetchRepoInfo(opts.repo, opts.revision)
   const runtime = inferRuntimeFromRepo(info)
   if (!runtime) {
@@ -133,7 +147,15 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   const dirs = getModelDirs()
   const localDir = runtime === "mlx"
     ? expandHome(dirs.mlx)
-    : path.join(expandHome(dirs.llama), opts.repo.replace("/", "--"))
+    : path.join(expandHome(dirs.llama), repoToDirName(opts.repo))
+
+  if (runtime === "llama.cpp") {
+    validateRelativeFilePath(file!, localDir)
+    if (ggufPullPlan) {
+      for (const f of ggufPullPlan.shardFiles) validateRelativeFilePath(f, localDir)
+      if (ggufPullPlan.mmprojFile) validateRelativeFilePath(ggufPullPlan.mmprojFile, localDir)
+    }
+  }
 
   const downloadedPath = await runHfDownload({
     repo: opts.repo,

@@ -116,11 +116,32 @@ describe("user formulas and migration", () => {
     expect(findFormula("custom-1")).toBeUndefined()
   })
 
-  it("ignores malformed files silently", () => {
+  it("ignores malformed files silently on read", () => {
     fs.mkdirSync(path.dirname(PATHS.formulas), { recursive: true })
     fs.writeFileSync(PATHS.formulas, "not json {{{")
     // Still resolves built-ins.
     expect(findFormula("fast")?.source).toBe("builtin")
+  })
+
+  it("throws and preserves corrupt formulas.json on saveUserFormula and deleteUserFormula", () => {
+    fs.mkdirSync(path.dirname(PATHS.formulas), { recursive: true })
+    const corrupt = "{ not valid json"
+    fs.writeFileSync(PATHS.formulas, corrupt, "utf8")
+
+    expect(() => saveUserFormula({ name: "new-one", description: "test", llama: { temp: 0.5 } }))
+      .toThrow(/Failed to parse formulas file/)
+    expect(() => deleteUserFormula("new-one"))
+      .toThrow(/Failed to parse formulas file/)
+    expect(fs.readFileSync(PATHS.formulas, "utf8")).toBe(corrupt)
+  })
+
+  it("creates base directories on fresh install before saving formulas", () => {
+    fs.rmSync(PATHS.base, { recursive: true, force: true })
+    expect(fs.existsSync(PATHS.base)).toBe(false)
+
+    saveUserFormula({ name: "fresh-formula", description: "first", mlx: { temp: 0.6 } })
+    expect(fs.existsSync(PATHS.formulas)).toBe(true)
+    expect(findFormula("fresh-formula")?.mlx?.temp).toBe(0.6)
   })
 })
 

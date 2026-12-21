@@ -62,3 +62,9 @@ export function listGgufShardPaths(filePathOrName: string): string[] {
   }
   return out
 }
+
+export function ggufShardGroupKey(info: GgufShardInfo): string {
+  const slashIdx = Math.max(info.firstShardPath.lastIndexOf("/"), info.firstShardPath.lastIndexOf("\\"))
+  const dir = slashIdx >= 0 ? info.firstShardPath.slice(0, slashIdx + 1) : ""
+  return `${dir}${info.prefix}\0${info.total}\0${info.width}`
+}

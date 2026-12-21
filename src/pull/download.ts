@@ -4,6 +4,7 @@ import * as path from "path"
 import { fileURLToPath } from "url"
 import { resolvePythonForHf } from "./resolve-python.js"
 import { readHfToken } from "./hf-token.js"
+import { repoToDirName, validateRelativeFilePath, validateRepoId } from "./api.js"
 
 // Events emitted by the hf_pull.py sidecar. The shape mirrors
 // tqdm.format_dict plus a small state machine envelope (resolving →
@@ -69,6 +70,18 @@ function resolveSidecarScript(): string {
 export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) { reject(new PullAbortedError()); return }
+    try {
+      validateRepoId(opts.repo)
+      if (opts.file !== undefined) validateRelativeFilePath(opts.file, opts.localDir)
+      if (opts.allowPatterns) {
+        for (const p of opts.allowPatterns) {
+          validateRelativeFilePath(p, opts.localDir)
+        }
+      }
+    } catch (err) {
+      reject(err)
+      return
+    }
     fs.mkdirSync(opts.localDir, { recursive: true })
 
     const python = resolvePythonForHf()
@@ -112,22 +125,27 @@ export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
     let resolvedPath: string | null = null
     const stderrLines: string[] = []
 
+    const processStdoutLine = (rawLine: string): void => {
+      const line = rawLine.trim()
+      if (!line) return
+      try {
+        const ev = JSON.parse(line) as ProgressEvent
+        if (ev.type === "error") lastError = ev.message
+        if (ev.type === "done") resolvedPath = ev.path
+        opts.onEvent?.(ev)
+      } catch {
+        opts.onLine?.(line)
+      }
+    }
+
     proc.stdout?.on("data", (b: Buffer) => {
       stdoutBuf += b.toString()
       for (;;) {
         const nl = stdoutBuf.indexOf("\n")
         if (nl < 0) break
-        const line = stdoutBuf.slice(0, nl).trim()
+        const line = stdoutBuf.slice(0, nl)
         stdoutBuf = stdoutBuf.slice(nl + 1)
-        if (!line) continue
-        try {
-          const ev = JSON.parse(line) as ProgressEvent
-          if (ev.type === "error") lastError = ev.message
-          if (ev.type === "done") resolvedPath = ev.path
-          opts.onEvent?.(ev)
-        } catch {
-          opts.onLine?.(line)
-        }
+        processStdoutLine(line)
       }
     })
     proc.stderr?.on("data", (b: Buffer) => {
@@ -138,6 +156,7 @@ export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
     })
 
     let aborted = false
+    let settled = false
     let killTimer: NodeJS.Timeout | null = null
     const onAbort = (): void => {
       if (aborted) return
@@ -151,13 +170,21 @@ export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
     if (opts.signal) opts.signal.addEventListener("abort", onAbort, { once: true })
 
     proc.on("error", err => {
+      if (settled) return
+      settled = true
       if (killTimer) clearTimeout(killTimer)
       opts.signal?.removeEventListener("abort", onAbort)
       reject(err)
     })
-    proc.on("exit", code => {
+    proc.on("close", code => {
+      if (settled) return
+      settled = true
       if (killTimer) clearTimeout(killTimer)
       opts.signal?.removeEventListener("abort", onAbort)
+      if (stdoutBuf.length > 0) {
+        processStdoutLine(stdoutBuf)
+        stdoutBuf = ""
+      }
       if (aborted) reject(new PullAbortedError())
       else if (code === 0) resolve(resolvedPath)
       else {
@@ -169,7 +196,13 @@ export function runHfDownload(opts: DownloadOptions): Promise<string | null> {
 }
 
 export function resolveMlxSnapshot(hubDir: string, repo: string, revision?: string): string | null {
-  const modelDir = path.join(hubDir, `models--${repo.replace("/", "--")}`)
+  let dirName: string
+  try {
+    dirName = repoToDirName(repo)
+  } catch {
+    return null
+  }
+  const modelDir = path.join(hubDir, `models--${dirName}`)
   const refs = [revision, "main"].filter((v): v is string => typeof v === "string" && v.length > 0)
   try {
     for (const ref of refs) {

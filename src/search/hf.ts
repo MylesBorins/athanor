@@ -1,6 +1,7 @@
 import type { RuntimeType } from "../types/index.js"
-import { fetchRepoInfo, fetchRepoTree, type HfSibling } from "../pull/api.js"
+import { encodeRepoId, fetchRepoInfo, fetchRepoTree, type HfSibling } from "../pull/api.js"
 import { hfHeaders } from "../pull/hf-token.js"
+import { ggufShardGroupKey, parseGgufShardFile } from "../registry/gguf-shards.js"
 
 // Hub model search. Reference:
 // https://huggingface.co/docs/hub/api#get-apimodels
@@ -19,6 +20,7 @@ export interface SearchOpts {
   author?: string
   sort?: SearchSort
   limit?: number
+  signal?: AbortSignal
 }
 
 export interface SearchResult {
@@ -70,6 +72,13 @@ export class HfSearchRateLimitError extends Error {
 }
 
 const API = "https://huggingface.co/api/models"
+const HF_ORIGIN = "https://huggingface.co"
+const FETCH_TIMEOUT_MS = 15_000
+
+function fetchSignal(callerSignal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
+  return callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
+}
 
 function sortParam(sort: SearchSort): string {
   switch (sort) {
@@ -236,7 +245,9 @@ function parseOne(raw: unknown, sourceFallback?: "exact-repo"): SearchResult | n
   if (!raw || typeof raw !== "object") return null
   const b = raw as Record<string, unknown>
   if (b.private === true || b.gated === true) return null
-  const tags = Array.isArray(b.tags) ? (b.tags as string[]) : []
+  const tags = Array.isArray(b.tags)
+    ? b.tags.filter((t): t is string => typeof t === "string")
+    : []
   const pipelineTag = typeof b.pipeline_tag === "string"
     ? b.pipeline_tag
     : typeof b.pipelineTag === "string"
@@ -318,17 +329,27 @@ function buildSearchUrl(filterTag: string | null, opts: SearchOpts): string {
 
 // Pulls the rel="next" target out of a Link header. The Hub uses the
 // RFC 5988 form `<url>; rel="next", <url>; rel="prev"`.
+// Strictly validates that the URL stays on https://huggingface.co/api/models
+// so an untrusted Link header can never exfiltrate HF_TOKEN elsewhere.
 function parseLinkNext(link: string | null): string | undefined {
   if (!link) return undefined
   for (const part of link.split(",")) {
     const m = part.trim().match(/^<([^>]+)>\s*;\s*rel="?next"?$/)
-    if (m) return m[1]
+    if (!m) continue
+    try {
+      const parsed = new URL(m[1]!)
+      if (parsed.origin !== HF_ORIGIN) continue
+      if (parsed.pathname !== "/api/models" && !parsed.pathname.startsWith("/api/models/")) continue
+      return parsed.toString()
+    } catch {
+      continue
+    }
   }
   return undefined
 }
 
-async function fetchPage(url: string): Promise<{ results: SearchResult[]; next?: string }> {
-  const res = await fetch(url, { headers: hfHeaders() })
+async function fetchPage(url: string, signal?: AbortSignal): Promise<{ results: SearchResult[]; next?: string }> {
+  const res = await fetch(url, { headers: hfHeaders(), signal: fetchSignal(signal) })
   if (res.status === 429) throw new HfSearchRateLimitError(url)
   if (!res.ok) throw new Error(`HF search ${res.status} for ${url}`)
   const results = parse(await res.json())
@@ -337,7 +358,7 @@ async function fetchPage(url: string): Promise<{ results: SearchResult[]; next?:
 }
 
 async function queryOne(filterTag: string | null, opts: SearchOpts): Promise<SearchResult[]> {
-  const { results } = await fetchPage(buildSearchUrl(filterTag, opts))
+  const { results } = await fetchPage(buildSearchUrl(filterTag, opts), opts.signal)
   return results
 }
 
@@ -349,9 +370,15 @@ function looksLikeRepoId(query: string | undefined): boolean {
   return parts.length === 2 && parts.every(Boolean)
 }
 
-async function queryExactRepo(repo: string): Promise<SearchResult[]> {
-  const url = `${API}/${repo}`
-  const res = await fetch(url, { headers: hfHeaders() })
+async function queryExactRepo(repo: string, signal?: AbortSignal): Promise<SearchResult[]> {
+  let encodedRepo: string
+  try {
+    encodedRepo = encodeRepoId(repo)
+  } catch {
+    return []
+  }
+  const url = `${API}/${encodedRepo}`
+  const res = await fetch(url, { headers: hfHeaders(), signal: fetchSignal(signal) })
   // HF returns 401 (not 404) for unauthenticated requests to nonexistent or
   // private repo paths like partial prefixes ("unsloth/Q"), and 403 for
   // forbidden/gated ones. Treat those as a miss so prefix searches still work.
@@ -389,9 +416,9 @@ function buildUntaggedMlxUrl(opts: SearchOpts): string {
   return buildSearchUrl(null, { ...opts, query: withMlxKeyword(listQuery) })
 }
 
-async function fetchUntaggedMlxPage(url: string): Promise<{ results: SearchResult[]; next?: string }> {
+async function fetchUntaggedMlxPage(url: string, signal?: AbortSignal): Promise<{ results: SearchResult[]; next?: string }> {
   try {
-    const page = await fetchPage(url)
+    const page = await fetchPage(url, signal)
     return {
       results: page.results.filter(r => r.runtime === "mlx"),
       next: page.next
@@ -403,10 +430,11 @@ async function fetchUntaggedMlxPage(url: string): Promise<{ results: SearchResul
 
 async function queryExactRepoForFilter(
   query: string | undefined,
-  filter: SearchFilter
+  filter: SearchFilter,
+  signal?: AbortSignal
 ): Promise<SearchResult[]> {
   if (!looksLikeRepoId(query)) return []
-  const exact = await queryExactRepo(query!.trim())
+  const exact = await queryExactRepo(query!.trim(), signal)
   return exact.filter(r => matchesFilter(r, filter))
 }
 
@@ -430,9 +458,9 @@ export async function searchModels(opts: SearchOpts = {}): Promise<SearchResult[
   const filter = opts.filter ?? "any"
   const sort   = opts.sort   ?? "downloads"
   const { owner } = parseOwnerQuery(opts)
-  const exactPromise = queryExactRepoForFilter(opts.query, filter)
+  const exactPromise = queryExactRepoForFilter(opts.query, filter, opts.signal)
   const untaggedMlxPromise = shouldSearchUntaggedMlx(opts, filter)
-    ? fetchUntaggedMlxPage(buildUntaggedMlxUrl(opts)).then(p => p.results)
+    ? fetchUntaggedMlxPage(buildUntaggedMlxUrl(opts), opts.signal).then(p => p.results)
     : Promise.resolve([] as SearchResult[])
 
   let merged: SearchResult[]
@@ -487,7 +515,7 @@ export async function searchModelsPage(
   const { owner } = parseOwnerQuery(opts)
   const firstPage = cursor === undefined
   const exactPromise = firstPage
-    ? queryExactRepoForFilter(opts.query, filter)
+    ? queryExactRepoForFilter(opts.query, filter, opts.signal)
     : Promise.resolve([] as SearchResult[])
   const rawUrl = cursor?.raw ?? (firstPage && shouldSearchUntaggedMlx(opts, filter)
     ? buildUntaggedMlxUrl(opts)
@@ -497,8 +525,8 @@ export async function searchModelsPage(
     const oneUrl = cursor?.one ?? (firstPage ? buildSearchUrl(filter, opts) : undefined)
     const hasSecondary = Boolean(rawUrl) || (firstPage && looksLikeRepoId(opts.query))
     const [primary, raw, exact] = await Promise.all([
-      oneUrl ? fetchPage(oneUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
-      rawUrl ? fetchUntaggedMlxPage(rawUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+      oneUrl ? fetchPage(oneUrl, opts.signal) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+      rawUrl ? fetchUntaggedMlxPage(rawUrl, opts.signal) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
       exactPromise
     ])
     const combined = dedupe([...primary.results, ...raw.results, ...exact]).filter(r => matchesOwner(r, owner))
@@ -517,9 +545,9 @@ export async function searchModelsPage(
   const mlxUrl  = cursor?.mlx  ?? (firstPage ? buildSearchUrl("mlx", opts) : undefined)
   const ggufUrl = cursor?.gguf ?? (firstPage ? buildSearchUrl("gguf", opts) : undefined)
   const [mlx, gguf, raw, extra] = await Promise.all([
-    mlxUrl ? fetchPage(mlxUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
-    ggufUrl ? fetchPage(ggufUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
-    rawUrl ? fetchUntaggedMlxPage(rawUrl) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+    mlxUrl ? fetchPage(mlxUrl, opts.signal) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+    ggufUrl ? fetchPage(ggufUrl, opts.signal) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
+    rawUrl ? fetchUntaggedMlxPage(rawUrl, opts.signal) : Promise.resolve({ results: [] as SearchResult[], next: undefined }),
     exactPromise
   ])
   const merged = sortByKey(sort, dedupe([...mlx.results, ...gguf.results, ...raw.results, ...extra]).filter(r => matchesOwner(r, owner)))
@@ -539,17 +567,6 @@ function isMmproj(name: string): boolean {
 
 function isMtpSidecar(name: string): boolean {
   return /(^|\/)mtp[-_.]/i.test(name)
-}
-
-function parseShardName(name: string): { prefix: string; index: number; total: number } | null {
-  const m = name.match(/^(.+)-(\d{5})-of-(\d{5})\.gguf$/i)
-  if (!m) return null
-  const index = Number(m[2])
-  const total = Number(m[3])
-  if (!Number.isInteger(index) || !Number.isInteger(total) || index < 1 || total < 1 || index > total) {
-    return null
-  }
-  return { prefix: m[1]!, index, total }
 }
 
 function quantRank(name: string): number {
@@ -577,11 +594,12 @@ function ggufCandidates(siblings: HfSibling[], treeSizes?: Map<string, number>):
     if (!name.toLowerCase().endsWith(".gguf") || isMmproj(name) || isMtpSidecar(name)) continue
     const size = treeSizes?.get(name) ?? s.size
     const withSize: HfSibling = { ...s, size }
-    const shard = parseShardName(name)
+    const shard = parseGgufShardFile(name)
     if (shard) {
-      const list = shardGroups.get(shard.prefix) ?? []
+      const key = ggufShardGroupKey(shard)
+      const list = shardGroups.get(key) ?? []
       list.push({ sibling: withSize, index: shard.index, total: shard.total })
-      shardGroups.set(shard.prefix, list)
+      shardGroups.set(key, list)
     } else {
       standalone.push(withSize)
     }

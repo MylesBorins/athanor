@@ -74,58 +74,67 @@ describe("sortModelsByRunningThenSlug", () => {
 })
 
 describe("compareModelsByRecentUse", () => {
-  it("prioritizes running models first", () => {
-    const running = makeModel({ id: "run", slug: "run", lastUsedAt: 10 })
-    const stopped = makeModel({ id: "stop", slug: "stop", lastUsedAt: 500 })
+  it("prioritizes running models first regardless of lastUsedAt or slug", () => {
+    const running = makeModel({ id: "run", slug: "z-running", lastUsedAt: 10 })
+    const stopped = makeModel({ id: "stop", slug: "a-stopped", lastUsedAt: 500 })
     const runningIds = new Set(["run"])
 
     expect(compareModelsByRecentUse(running, stopped, runningIds)).toBeLessThan(0)
     expect(compareModelsByRecentUse(stopped, running, runningIds)).toBeGreaterThan(0)
   })
 
-  it("sorts by lastUsedAt descending when neither or both are running", () => {
-    const mRecent = makeModel({ id: "same-slug", slug: "same", lastUsedAt: 200 })
-    const mOlder = makeModel({ id: "same-slug", slug: "same", lastUsedAt: 100 })
+  it("sorts by lastUsedAt descending even when slugs are distinct and reverse-alphabetical", () => {
+    const mRecent = makeModel({ id: "recent-id", slug: "z-recent", lastUsedAt: 200 })
+    const mOlder = makeModel({ id: "older-id", slug: "a-older", lastUsedAt: 100 })
 
     expect(compareModelsByRecentUse(mRecent, mOlder)).toBeLessThan(0)
     expect(compareModelsByRecentUse(mOlder, mRecent)).toBeGreaterThan(0)
   })
 
-  it("treats undefined lastUsedAt as 0", () => {
-    const mUsed = makeModel({ id: "same-slug", slug: "same", lastUsedAt: 50 })
-    const mNeverUsed = makeModel({ id: "same-slug", slug: "same", lastUsedAt: undefined })
+  it("treats undefined lastUsedAt as 0 with distinct slugs", () => {
+    const mUsed = makeModel({ id: "used-id", slug: "z-used", lastUsedAt: 50 })
+    const mNeverUsed = makeModel({ id: "never-id", slug: "a-never", lastUsedAt: undefined })
 
     expect(compareModelsByRecentUse(mUsed, mNeverUsed)).toBeLessThan(0)
     expect(compareModelsByRecentUse(mNeverUsed, mUsed)).toBeGreaterThan(0)
   })
 
-  it("falls back to addedAt descending when lastUsedAt matches", () => {
-    const mNewer = makeModel({ id: "same", slug: "same", lastUsedAt: 100, addedAt: 50 })
-    const mOlder = makeModel({ id: "same", slug: "same", lastUsedAt: 100, addedAt: 10 })
+  it("falls back to addedAt descending when lastUsedAt matches with distinct slugs", () => {
+    const mNewer = makeModel({ id: "newer-id", slug: "z-newer", lastUsedAt: 100, addedAt: 50 })
+    const mOlder = makeModel({ id: "older-id", slug: "a-older", lastUsedAt: 100, addedAt: 10 })
 
     expect(compareModelsByRecentUse(mNewer, mOlder)).toBeLessThan(0)
     expect(compareModelsByRecentUse(mOlder, mNewer)).toBeGreaterThan(0)
   })
 
-  it("treats undefined addedAt as 0 and returns 0 when addedAt matches", () => {
-    const m1 = makeModel({ id: "same", slug: "same", lastUsedAt: 100, addedAt: undefined })
-    const m2 = makeModel({ id: "same", slug: "same", lastUsedAt: 100, addedAt: 0 })
+  it("falls back to slug ascending when running, lastUsedAt, and addedAt all match", () => {
+    const mAlpha = makeModel({ id: "id-a", slug: "alpha", lastUsedAt: 100, addedAt: undefined })
+    const mBeta = makeModel({ id: "id-b", slug: "beta", lastUsedAt: 100, addedAt: 0 })
 
-    expect(compareModelsByRecentUse(m1, m2)).toBe(0)
+    expect(compareModelsByRecentUse(mAlpha, mBeta)).toBeLessThan(0)
+    expect(compareModelsByRecentUse(mBeta, mAlpha)).toBeGreaterThan(0)
+    expect(compareModelsByRecentUse(mAlpha, mAlpha)).toBe(0)
   })
 })
 
 describe("sortModelsByRecentUse", () => {
-  it("sorts models by running status, then slug if different, then recent use", () => {
-    const r1 = makeModel({ id: "r1", slug: "beta" })
-    const r2 = makeModel({ id: "r2", slug: "alpha" })
-    const s1 = makeModel({ id: "s1", slug: "gamma", lastUsedAt: 300 })
-    const s2 = makeModel({ id: "s2", slug: "delta", lastUsedAt: 500 })
+  it("sorts models by running status, then lastUsedAt desc, then addedAt desc, then slug asc", () => {
+    const r1 = makeModel({ id: "r1", slug: "z-running-recent", lastUsedAt: 900, addedAt: 10 })
+    const r2 = makeModel({ id: "r2", slug: "a-running-older", lastUsedAt: 100, addedAt: 50 })
+    const s1 = makeModel({ id: "s1", slug: "z-most-recent", lastUsedAt: 500, addedAt: 10 })
+    const s2 = makeModel({ id: "s2", slug: "a-older-use", lastUsedAt: 300, addedAt: 100 })
+    const s3 = makeModel({ id: "s3", slug: "m-added-newer", lastUsedAt: undefined, addedAt: 200 })
+    const s4 = makeModel({ id: "s4", slug: "b-added-older", lastUsedAt: undefined, addedAt: 100 })
 
-    const sorted = sortModelsByRecentUse([s1, r1, s2, r2], [makeInstance("r1"), makeInstance("r2")])
-    // Both r1 and r2 running: sorted by slug -> alpha, beta
-    // s1 and s2 not running: compareModelsByRunningThenSlug checks slug: "gamma" vs "delta", so delta comes before gamma by slug
-    expect(sorted.map(m => m.slug)).toEqual(["alpha", "beta", "delta", "gamma"])
+    const sorted = sortModelsByRecentUse([s4, s2, r2, s1, r1, s3], [makeInstance("r1"), makeInstance("r2")])
+    expect(sorted.map(m => m.slug)).toEqual([
+      "z-running-recent",
+      "a-running-older",
+      "z-most-recent",
+      "a-older-use",
+      "m-added-newer",
+      "b-added-older"
+    ])
   })
 
   it("does not mutate the original array", () => {
