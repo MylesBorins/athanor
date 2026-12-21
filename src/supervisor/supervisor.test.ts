@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import type { ModelEntry } from "../types/index.js"
 import { PATHS } from "../config/index.js"
 import { saveRegistry } from "../registry/index.js"
-import { pidAlive } from "./state.js"
+import { pidAlive, savePersistedInstances } from "./state.js"
 
 function fauxServer(port: number, id: string): string {
   return `
@@ -302,18 +302,9 @@ process.on("SIGTERM", () => { clearTimeout(t); process.exit(0) })
     }
   }, 10_000)
 
-  it("rejects start if active instance has dead PID but port is still serving", async () => {
-    const sup = await loadSupervisor()
+  it("rejects start if persisted active instance has dead PID but port is still serving", async () => {
     const e = entry(18094, "ghost/model")
-    const inst = await sup.start(e)
-
-    // Kill process externally with SIGKILL
-    process.kill(inst.pid, "SIGKILL")
-    while (pidAlive(inst.pid)) {
-      await new Promise(r => setTimeout(r, 20))
-    }
-
-    // Now start a foreign server on the exact same port
+    // Start a foreign server on the exact same port
     const foreignServer = http.createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ status: "ok", data: [{ id: "ghost" }] }))
@@ -321,6 +312,19 @@ process.on("SIGTERM", () => { clearTimeout(t); process.exit(0) })
     await new Promise<void>(resolve => foreignServer.listen(18094, "127.0.0.1", resolve))
 
     try {
+      const sup = await loadSupervisor()
+      await sup.ready()
+      // Simulate a stale persisted instance whose PID is dead
+      savePersistedInstances([{
+        id: e.id,
+        slug: e.slug,
+        runtime: e.runtime,
+        port: e.port,
+        pid: 999_999,
+        startedAt: Date.now() - 1000,
+        status: "running",
+        logFile: "/tmp/ghost.log"
+      }])
       await expect(sup.start(e)).rejects.toThrow(
         /cannot manage ghost-model: model is serving on :18094 but athanor does not know its PID/
       )
@@ -350,16 +354,20 @@ process.on("SIGTERM", () => { clearTimeout(t); process.exit(0) })
     }
   }, 15_000)
 
-  it("stop returns true when instance PID is dead and port is not serving", async () => {
+  it("stop returns true when persisted instance PID is dead and port is not serving", async () => {
     const sup = await loadSupervisor()
+    await sup.ready()
     const e = entry(18096, "dead2/model")
-    const inst = await sup.start(e)
-
-    // Kill process externally with SIGKILL
-    process.kill(inst.pid, "SIGKILL")
-    while (pidAlive(inst.pid)) {
-      await new Promise(r => setTimeout(r, 20))
-    }
+    savePersistedInstances([{
+      id: e.id,
+      slug: e.slug,
+      runtime: e.runtime,
+      port: e.port,
+      pid: 999_999,
+      startedAt: Date.now() - 1000,
+      status: "running",
+      logFile: "/tmp/dead2.log"
+    }])
 
     const stopped = await sup.stop("dead2/model")
     expect(stopped).toBe(true)
@@ -556,6 +564,75 @@ process.on("SIGTERM", () => { clearTimeout(t); process.exit(0) })
       expect(closedFds.length).toBe(new Set(closedFds).size)
     } finally {
       vi.doUnmock("fs")
+    }
+  }, 10_000)
+
+  it("fails fast on immediate child crash during startup and removes instance from state", async () => {
+    const sup = await loadSupervisor({
+      customCmd: { cmd: process.execPath, args: ["-e", "process.exit(1)"] },
+      config: { startupTimeoutMs: 10_000, healthPollIntervalMs: 100 }
+    })
+    const errors: Error[] = []
+    const exits: Array<{ id: string; code: number | null }> = []
+    sup.on("error", (_id, err) => errors.push(err))
+    sup.on("exit", (id, code) => exits.push({ id, code }))
+
+    const e = entry(18109, "crash/model")
+    const startedAt = Date.now()
+    await expect(sup.start(e)).rejects.toThrow(/exited prematurely during startup/)
+    const elapsedMs = Date.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(3000)
+    expect(sup.get("crash/model")).toBeUndefined()
+    expect(errors.length).toBeGreaterThan(0)
+    expect(exits.some(ev => ev.id === "crash/model" && ev.code === 1)).toBe(true)
+  }, 10_000)
+
+  it("cleans up tracked instance from memory and state on unexpected exit", async () => {
+    const sup = await loadSupervisor()
+    const exits: string[] = []
+    sup.on("exit", id => exits.push(id))
+
+    const e = entry(18110, "unexpected/model")
+    const inst = await sup.start(e)
+    expect(sup.get("unexpected/model")?.pid).toBe(inst.pid)
+
+    process.kill(inst.pid, "SIGKILL")
+    while (pidAlive(inst.pid)) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    await new Promise(r => setTimeout(r, 50))
+
+    expect(sup.get("unexpected/model")).toBeUndefined()
+    expect(exits).toContain("unexpected/model")
+  }, 15_000)
+
+  it("does not signal an unowned persisted PID when its port is not answering health", async () => {
+    const sup = await loadSupervisor()
+    await sup.ready()
+    const e = entry(18111, "recycled/model")
+    // Persist our own live PID on an unused port (simulates PID reuse)
+    savePersistedInstances([{
+      id: e.id,
+      slug: e.slug,
+      runtime: e.runtime,
+      port: e.port,
+      pid: process.pid,
+      startedAt: Date.now() - 1000,
+      status: "running",
+      logFile: "/tmp/recycled.log"
+    }])
+
+    const killSpy = vi.spyOn(process, "kill")
+    try {
+      const stopped = await sup.stop(e.id)
+      expect(stopped).toBe(true)
+      expect(sup.get(e.id)).toBeUndefined()
+      // Only signal 0 (pidAlive) should have been called, never SIGTERM/SIGKILL
+      const destructiveCalls = killSpy.mock.calls.filter(([, sig]) => sig !== 0)
+      expect(destructiveCalls).toEqual([])
+    } finally {
+      killSpy.mockRestore()
     }
   }, 10_000)
 })

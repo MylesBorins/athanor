@@ -45,13 +45,73 @@ function routerLog(line: string): void {
   }
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Buffer> {
+const MAX_ROUTER_BODY_BYTES = 50 * 1024 * 1024
+const MAX_CAPTURED_RESPONSE_BYTES = 1024 * 1024
+
+class PayloadTooLargeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "PayloadTooLargeError"
+  }
+}
+
+function isLoopbackBindHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase()
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized)
+  )
+}
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin)
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false
+    if (url.username || url.password) return false
+    return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]"
+  } catch {
+    return false
+  }
+}
+
+function isLoopbackHostHeader(hostHeader: string): boolean {
+  try {
+    const url = new URL(`http://${hostHeader}`)
+    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+      return false
+    }
+    return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]"
+  } catch {
+    return false
+  }
+}
+
+async function readBody(req: http.IncomingMessage, maxBytes = MAX_ROUTER_BODY_BYTES): Promise<Buffer> {
+  const contentLengthHeader = req.headers["content-length"]
+  if (contentLengthHeader !== undefined) {
+    const declared = Number(Array.isArray(contentLengthHeader) ? contentLengthHeader[0] : contentLengthHeader)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new PayloadTooLargeError(`request body exceeds limit of ${maxBytes} bytes`)
+    }
+  }
+  let total = 0
   const chunks: Buffer[] = []
-  for await (const c of req) chunks.push(c as Buffer)
-  return Buffer.concat(chunks)
+  for await (const c of req) {
+    const buf = Buffer.isBuffer(c) ? c : Buffer.from(c)
+    total += buf.byteLength
+    if (total > maxBytes) {
+      throw new PayloadTooLargeError(`request body exceeds limit of ${maxBytes} bytes`)
+    }
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks, total)
 }
 
 function sendJson(res: http.ServerResponse, code: number, body: unknown): void {
+  if (res.headersSent || res.writableEnded) return
   res.writeHead(code, { "content-type": "application/json" })
   res.end(JSON.stringify(body))
 }
@@ -249,6 +309,14 @@ async function proxy(
   }
 
   const parsedRecord = parsed as Record<string, unknown>
+  const requestedModel = parsed.model
+  const targetModelId = runtimeModelId(entry)
+  let bodyModified = false
+  if (requestedModel !== targetModelId) {
+    parsedRecord.model = targetModelId
+    bodyModified = true
+  }
+
   const clientEffort = parsedRecord.reasoning_effort ?? parsedRecord.reasoningEffort
 
   if (clientEffort !== undefined) {
@@ -262,11 +330,11 @@ async function proxy(
       }
       parsedRecord.reasoning_effort = effortStr
       delete parsedRecord.reasoningEffort
-      body = Buffer.from(JSON.stringify(parsedRecord), "utf8")
+      bodyModified = true
     } else if (!entry.reasoningEffort) {
       delete parsedRecord.reasoning_effort
       delete parsedRecord.reasoningEffort
-      body = Buffer.from(JSON.stringify(parsedRecord), "utf8")
+      bodyModified = true
     }
   } else {
     const mergedConfig = mergedConfigFor(entry)
@@ -274,16 +342,20 @@ async function proxy(
       const lcfg = mergedConfig as LlamaConfig
       if (lcfg.reasoningEffort !== undefined) {
         parsedRecord.reasoning_effort = lcfg.reasoningEffort
-        body = Buffer.from(JSON.stringify(parsedRecord), "utf8")
+        bodyModified = true
       }
     }
+  }
+
+  if (bodyModified) {
+    body = Buffer.from(JSON.stringify(parsedRecord), "utf8")
   }
 
   clearLiveRouterStats(entry.id)
   startLiveRequest(entry.id)
 
 
-  routerLog(`[router] ${req.method} ${req.url ?? ""} model resolved ${JSON.stringify({ model: parsed.model, runtimeId: entry.id, slug: entry.slug, flags: extractFlags(parsed) })}`)
+  routerLog(`[router] ${req.method} ${req.url ?? ""} model resolved ${JSON.stringify({ model: requestedModel, runtimeId: entry.id, slug: entry.slug, flags: extractFlags(parsed) })}`)
 
   let inst
   try {
@@ -325,6 +397,8 @@ async function proxy(
   const isStream = Boolean(parsed && (parsed as { stream?: boolean }).stream === true)
   let tokenCounter: SSETokenCounter | null = null
   let responseBody = ""
+  let responseBodyBytes = 0
+  let responseBodyTruncated = false
   try {
     const upstreamUrl = `http://127.0.0.1:${inst.port}${req.url ?? "/"}`
     let upstream: Response
@@ -376,8 +450,21 @@ async function proxy(
       updateLiveRouterStats(entry.id, tokens, elapsedMs, "generating")
     })
     const interceptor = new Transform({
-      transform(chunk, encoding, callback) {
-        responseBody += chunk.toString("utf8")
+      transform(chunk, _encoding, callback) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        if (!responseBodyTruncated) {
+          if (responseBodyBytes + buf.byteLength <= MAX_CAPTURED_RESPONSE_BYTES) {
+            responseBody += buf.toString("utf8")
+            responseBodyBytes += buf.byteLength
+          } else {
+            const remaining = MAX_CAPTURED_RESPONSE_BYTES - responseBodyBytes
+            if (remaining > 0) {
+              responseBody += buf.subarray(0, remaining).toString("utf8")
+              responseBodyBytes += remaining
+            }
+            responseBodyTruncated = true
+          }
+        }
         this.push(chunk)
         callback()
       }
@@ -567,12 +654,33 @@ function summarizeHeaders(req: http.IncomingMessage): string {
   return JSON.stringify(h)
 }
 
-async function handle(req: http.IncomingMessage, res: http.ServerResponse, verbose: boolean): Promise<void> {
+async function handle(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  verbose: boolean,
+  boundHost: string = "127.0.0.1"
+): Promise<void> {
   const startMs = Date.now()
   const url = new URL(req.url ?? "/", "http://127.0.0.1")
 
   if (verbose) {
     routerLog(`[req] ${req.method} ${req.url ?? ""}`)
+  }
+
+  const originHeader = req.headers.origin
+  if (originHeader !== undefined) {
+    const origin = Array.isArray(originHeader) ? originHeader[0] ?? "" : originHeader
+    if (!isLoopbackOrigin(origin)) {
+      sendJson(res, 403, { error: "forbidden origin" })
+      return
+    }
+  }
+  if (isLoopbackBindHost(boundHost) && req.headers.host !== undefined) {
+    const hostHeader = Array.isArray(req.headers.host) ? req.headers.host[0] ?? "" : req.headers.host
+    if (!isLoopbackHostHeader(hostHeader)) {
+      sendJson(res, 403, { error: "forbidden host" })
+      return
+    }
   }
 
   if (req.method === "GET" && url.pathname === "/health") {
@@ -586,7 +694,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, verbo
     return
   }
   if (req.method === "POST" && url.pathname.startsWith("/v1/")) {
-    const body = await readBody(req)
+    let body: Buffer
+    try {
+      body = await readBody(req)
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        sendJson(res, 413, { error: err.message })
+        return
+      }
+      throw err
+    }
     if (verbose) {
       routerLog(`[req] ${req.method} ${req.url ?? ""} headers=${summarizeHeaders(req)}`)
       routerLog(`[req] ${req.method} ${req.url ?? ""} body=${summarizeRequestBody(body)}`)
@@ -622,9 +739,16 @@ export function startRouter(opts: StartRouterOptions = {}): Server | null {
   const port = opts.port ?? cfg.router.port
   const verbose = opts.verbose ?? cfg.router.verbose
   const server = http.createServer((req, res) => {
-    handle(req, res, verbose).catch(err => {
-      try { sendJson(res, 500, { error: String(err) }) } catch { /* already sent */ }
+    handle(req, res, verbose, host).catch(err => {
+      if (!res.headersSent) {
+        try { sendJson(res, 500, { error: String(err) }) } catch { /* already sent */ }
+      }
     })
+  })
+  server.on("error", err => {
+    routerLog(`[router] server error: ${String(err)}`)
+    console.error(`athanor router error: ${err.message}`)
+    if (current === server) current = null
   })
   server.listen(port, host, () => {
     if (!opts.silent) console.log(`athanor router listening on http://${host}:${port}`)
@@ -633,9 +757,24 @@ export function startRouter(opts: StartRouterOptions = {}): Server | null {
   return server
 }
 
-export function stopRouter(): Promise<void> {
+export function stopRouter(graceMs = 500): Promise<void> {
   return new Promise(resolve => {
-    if (!current) return resolve()
-    current.close(() => { current = null; resolve() })
+    const server = current
+    if (!server) return resolve()
+    current = null
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(forceTimer)
+      resolve()
+    }
+    const forceTimer = setTimeout(() => {
+      server.closeAllConnections?.()
+      finish()
+    }, graceMs)
+    forceTimer.unref?.()
+    server.close(() => finish())
+    server.closeIdleConnections?.()
   })
 }

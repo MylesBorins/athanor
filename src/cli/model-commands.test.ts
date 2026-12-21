@@ -440,18 +440,20 @@ describe("model-commands", () => {
       vi.mocked(listModels).mockReturnValueOnce([makeModel({ publish: true }), makeModel({ id: "m2", publish: false })])
 
       await cmdSync()
+      expect(supervisor.ready).toHaveBeenCalled()
       expect(syncPiNow).toHaveBeenCalled()
       expect(logCalls.join("\n")).toContain("pi sync: 1 model exposed")
     })
   })
 
   describe("cmdShow", () => {
-    it("throws when model is unknown", () => {
+    it("throws when model is unknown", async () => {
       vi.mocked(getModel).mockReturnValueOnce(undefined)
-      expect(() => cmdShow("nonexistent")).toThrow("unknown model: nonexistent")
+      await expect(cmdShow("nonexistent")).rejects.toThrow("unknown model: nonexistent")
+      expect(supervisor.ready).toHaveBeenCalled()
     })
 
-    it("displays model details, caps, recommendation, and tune hints for MLX", () => {
+    it("displays model details, caps, recommendation, and tune hints for MLX", async () => {
       vi.mocked(getModel).mockReturnValueOnce(makeModel({
         capabilities: ["vlm"],
         reasoningEffort: {
@@ -462,7 +464,8 @@ describe("model-commands", () => {
       }))
       vi.mocked(supervisor.list).mockReturnValueOnce([makeInstance()])
 
-      cmdShow("qwen2-5-7b")
+      await cmdShow("qwen2-5-7b")
+      expect(supervisor.ready).toHaveBeenCalled()
       const output = logCalls.join("\n")
       expect(output).toContain("qwen2-5-7b")
       expect(output).toContain("mlx")
@@ -473,7 +476,7 @@ describe("model-commands", () => {
       expect(output).toContain("effective config")
     })
 
-    it("displays model details and hints for llama.cpp with MTP", () => {
+    it("displays model details and hints for llama.cpp with MTP", async () => {
       vi.mocked(getModel).mockReturnValueOnce(makeModel({
         runtime: "llama.cpp",
         capabilities: ["mtp"],
@@ -485,14 +488,14 @@ describe("model-commands", () => {
       }))
       vi.mocked(supervisor.list).mockReturnValueOnce([])
 
-      cmdShow("qwen2-5-7b")
+      await cmdShow("qwen2-5-7b")
       const output = logCalls.join("\n")
       expect(output).toContain("llama.cpp")
       expect(output).toContain("MTP-capable")
       expect(output).toContain("idle")
     })
 
-    it("displays active formula notice when formula is present", () => {
+    it("displays active formula notice when formula is present", async () => {
       vi.mocked(getModel).mockReturnValueOnce(makeModel({
         formula: {
           runtime: "mlx",
@@ -501,12 +504,12 @@ describe("model-commands", () => {
       }))
       vi.mocked(supervisor.list).mockReturnValueOnce([])
 
-      cmdShow("qwen2-5-7b")
+      await cmdShow("qwen2-5-7b")
       const output = logCalls.join("\n")
       expect(output).toContain("formula active")
     })
 
-    it("displays validation warnings for llama.cpp entry with invalid speculative configuration", () => {
+    it("displays validation warnings for llama.cpp entry with invalid speculative configuration", async () => {
       vi.mocked(getModel).mockReturnValueOnce(makeModel({
         runtime: "llama.cpp",
         formula: {
@@ -518,7 +521,7 @@ describe("model-commands", () => {
       }))
       vi.mocked(supervisor.list).mockReturnValueOnce([])
 
-      cmdShow("qwen2-5-7b")
+      await cmdShow("qwen2-5-7b")
       const output = logCalls.join("\n")
       expect(output).toContain("validation warnings:")
       expect(output).toContain("spec-draft parameters are configured")
@@ -526,7 +529,7 @@ describe("model-commands", () => {
   })
 
   describe("cmdFlavor", () => {
-    it("warns when flipping to vlm without detected vision tower and suggests restart if running", () => {
+    it("warns when flipping to vlm without detected vision tower and suggests restart if running", async () => {
       vi.mocked(getModel).mockReturnValueOnce(makeModel({
         runtime: "mlx",
         mlxFlavor: "lm",
@@ -538,20 +541,22 @@ describe("model-commands", () => {
       }))
       vi.mocked(supervisor.list).mockReturnValue([makeInstance()])
 
-      cmdFlavor("qwen2-5-7b", "vlm")
+      await cmdFlavor("qwen2-5-7b", "vlm")
+      expect(supervisor.ready).toHaveBeenCalled()
       const output = logCalls.join("\n")
       expect(output).toContain("has no detected vision tower")
       expect(output).toContain("flavor →")
       expect(output).toContain("restart to apply")
     })
 
-    it("informs when flavor is already set to requested value", () => {
+    it("informs when flavor is already set to requested value", async () => {
       vi.mocked(getModel).mockReturnValueOnce(makeModel({
         runtime: "mlx",
         mlxFlavor: "lm"
       }))
 
-      cmdFlavor("qwen2-5-7b", "lm")
+      await cmdFlavor("qwen2-5-7b", "lm")
+      expect(supervisor.ready).toHaveBeenCalled()
       const output = logCalls.join("\n")
       expect(output).toContain("already lm")
     })

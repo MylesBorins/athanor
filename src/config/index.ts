@@ -1,3 +1,4 @@
+import * as crypto from "crypto"
 import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
@@ -495,9 +496,14 @@ export function loadConfig(): Config {
 
 export function saveConfig(config: Config): void {
   fs.mkdirSync(CONFIG_BASE, { recursive: true })
-  const tmp = CONFIG_PATH + ".tmp"
-  fs.writeFileSync(tmp, JSON.stringify(config, null, 2), "utf8")
-  fs.renameSync(tmp, CONFIG_PATH)
+  const tmp = `${CONFIG_PATH}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(config, null, 2), "utf8")
+    fs.renameSync(tmp, CONFIG_PATH)
+  } catch (err) {
+    try { fs.unlinkSync(tmp) } catch { /* ignore cleanup error */ }
+    throw err
+  }
 }
 
 export function getModelDirs(): { mlx: string; llama: string } {

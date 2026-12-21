@@ -1,3 +1,4 @@
+import * as crypto from "crypto"
 import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
@@ -86,9 +87,14 @@ function readJsonFile<T extends Record<string, unknown>>(filepath: string, label
 }
 
 function atomicWrite(filepath: string, data: string): void {
-  const tmp = filepath + ".tmp"
-  fs.writeFileSync(tmp, data, "utf8")
-  fs.renameSync(tmp, filepath)
+  const tmp = `${filepath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  try {
+    fs.writeFileSync(tmp, data, "utf8")
+    fs.renameSync(tmp, filepath)
+  } catch (err) {
+    try { fs.unlinkSync(tmp) } catch { /* ignore cleanup error */ }
+    throw err
+  }
 }
 
 function ensureDir(filepath: string): void {

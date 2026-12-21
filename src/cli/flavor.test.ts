@@ -31,36 +31,36 @@ describe("cmdFlavor", () => {
     vi.restoreAllMocks()
   })
 
-  it("flips mlxFlavor on an mlx entry", () => {
+  it("flips mlxFlavor on an mlx entry", async () => {
     upsertModel(mlxEntry())
-    cmdFlavor("y", "vlm")
+    await cmdFlavor("y", "vlm")
     expect(getModel("y")!.mlxFlavor).toBe("vlm")
   })
 
-  it("accepts id and slug", () => {
+  it("accepts id and slug", async () => {
     upsertModel(mlxEntry({ mlxFlavor: "vlm" }))
-    cmdFlavor("x/y", "lm")
+    await cmdFlavor("x/y", "lm")
     expect(getModel("y")!.mlxFlavor).toBe("lm")
   })
 
-  it("rejects unknown values", () => {
+  it("rejects unknown values", async () => {
     upsertModel(mlxEntry())
-    expect(() => cmdFlavor("y", "bogus")).toThrow(/lm or vlm/)
+    await expect(cmdFlavor("y", "bogus")).rejects.toThrow(/lm or vlm/)
     expect(getModel("y")!.mlxFlavor).toBe("lm")
   })
 
-  it("rejects non-mlx entries", () => {
+  it("rejects non-mlx entries", async () => {
     upsertModel(mlxEntry({
       id: "g",
       slug: "g",
       runtime: "llama.cpp",
       mlxFlavor: undefined
     }))
-    expect(() => cmdFlavor("g", "vlm")).toThrow(/only applies to mlx/)
+    await expect(cmdFlavor("g", "vlm")).rejects.toThrow(/only applies to mlx/)
     expect(getModel("g")!.mlxFlavor).toBeUndefined()
   })
 
-  it("throws on unknown slug", () => {
-    expect(() => cmdFlavor("nope", "lm")).toThrow(/unknown model/)
+  it("throws on unknown slug", async () => {
+    await expect(cmdFlavor("nope", "lm")).rejects.toThrow(/unknown model/)
   })
 })
