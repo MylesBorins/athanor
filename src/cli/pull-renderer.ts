@@ -31,7 +31,8 @@ export function makeCliPullRenderer(): CliPullRenderer {
     const files = [...byteFiles.values()]
     const totalDone = files.reduce((a, s) => a + s.done, 0)
     const totalSize = files.reduce((a, s) => a + (s.total ?? 0), 0)
-    const frac = totalSize > 0 ? totalDone / totalSize : 0
+    const rawFrac = totalSize > 0 ? totalDone / totalSize : 0
+    const frac = Math.max(0, Math.min(1, rawFrac))
     const pct = totalSize > 0 ? (frac * 100).toFixed(1) + "%" : "…"
     const rateStr = rate && rate > 0 ? `${humanBytes(rate)}/s` : "—"
     const doneN = files.filter(s => s.total !== null && s.done >= s.total).length

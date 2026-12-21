@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useInput } from "ink"
 import type { ModelEntry } from "../types/index.js"
 import { getModel } from "../registry/index.js"
@@ -234,6 +234,23 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
   const [recipesList, setRecipesList] = useState<Formula[]>(() => listFormulas())
   const [notice, setNotice] = useState("")
   const [clearConfirmPending, setClearConfirmPending] = useState(false)
+  const [deleteConfirmPending, setDeleteConfirmPending] = useState<string | null>(null)
+  const prevEntryIdRef = useRef(entryId)
+
+  // Re-sync internal entry state if entryId changes so edits never
+  // cross-write one model's formula onto another.
+  useEffect(() => {
+    if (prevEntryIdRef.current === entryId) return
+    prevEntryIdRef.current = entryId
+    setEntry(getModel(entryId))
+    setCursor(0)
+    setEdit(null)
+    setActiveRecipeName(null)
+    setSavingRecipe(null)
+    setClearConfirmPending(false)
+    setDeleteConfirmPending(null)
+    setNotice("")
+  }, [entryId])
 
   // Reset clear confirmation after 3 seconds
   useEffect(() => {
@@ -292,14 +309,6 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
   useInput((input, key) => {
     if (!entry) {
       if (key.escape) onClose("")
-      return
-    }
-
-    // Tab key toggles between Simple and Advanced modes
-    if (key.tab) {
-      setMode(m => (m === "simple" ? "advanced" : "simple"))
-      setCursor(0)
-      setEdit(null)
       return
     }
 
@@ -450,6 +459,24 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
       return
     }
 
+    // Any key other than 'd' cancels a pending custom formula deletion,
+    // and any key other than 'c' cancels a pending formula clear.
+    if (deleteConfirmPending && input !== "d") {
+      setDeleteConfirmPending(null)
+      setNotice("")
+    }
+    if (clearConfirmPending && input !== "c") {
+      setClearConfirmPending(false)
+    }
+
+    // Tab key toggles between Simple and Advanced modes
+    if (key.tab) {
+      setMode(m => (m === "simple" ? "advanced" : "simple"))
+      setCursor(0)
+      setEdit(null)
+      return
+    }
+
     if (key.escape) {
       onClose(notice)
       return
@@ -547,20 +574,28 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
       return
     }
     if (input === "d") {
-      const customFormulas = recipesList.filter(r => r.source === "user")
-      const targetName = activeRecipeName || customFormulas[0]?.name
-      if (targetName && deleteUserFormula(targetName)) {
-        setRecipesList(listFormulas())
-        setActiveRecipeName(null)
-        setNotice(`✓ formula "${targetName}" deleted`)
-      } else {
-        setNotice("error: no custom formula found to delete")
+      if (deleteConfirmPending) {
+        const targetName = deleteConfirmPending
+        setDeleteConfirmPending(null)
+        if (deleteUserFormula(targetName)) {
+          setRecipesList(listFormulas())
+          if (activeRecipeName === targetName) setActiveRecipeName(null)
+          setNotice(`✓ formula "${targetName}" deleted`)
+        } else {
+          setNotice("error: no custom formula found to delete")
+        }
+        return
       }
+      const customFormulas = recipesList.filter(r => r.source === "user")
+      const activeIsUser = activeRecipeName ? customFormulas.some(r => r.name === activeRecipeName) : false
+      const targetName = activeIsUser ? activeRecipeName : customFormulas[0]?.name
+      if (!targetName) {
+        setNotice("error: no custom formula found to delete")
+        return
+      }
+      setDeleteConfirmPending(targetName)
+      setNotice(`press d again to delete custom formula "${targetName}"`)
       return
-    }
-    // Any other key resets clear confirmation
-    if (clearConfirmPending) {
-      setClearConfirmPending(false)
     }
 
     if (input === "u") {
@@ -601,8 +636,8 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
       return
     }
 
-    // Number hotkeys 1-7 apply formulas immediately
-    if (input && /^[1-7]$/.test(input)) {
+    // Number hotkeys 1-9 apply formulas immediately
+    if (input && /^[1-9]$/.test(input)) {
       const idx = Number(input) - 1
       const r = recipesList[idx]
       if (r) {
@@ -780,10 +815,10 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
       {/* FORMULAS BAR */}
       <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1}>
         <Text dimColor backgroundColor="black">
-          Formulas (1-7 to apply · s to save custom · d to delete):
+          Formulas (1-9 to apply · s to save custom · d to delete):
         </Text>
         <Text wrap="truncate-end" backgroundColor="black">
-          {recipesList.slice(0, 7).map((r, i) => (
+          {recipesList.slice(0, 9).map((r, i) => (
             <Text key={r.name} backgroundColor="black">
               {i > 0 ? "  " : ""}
               <Text bold color="cyan" backgroundColor="black">
@@ -835,7 +870,7 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
         </Text>
       ) : (
         <Text dimColor wrap="truncate-end" backgroundColor="black">
-          {mode === "simple" ? "↑↓ select · ◀/▶ cycle · ⏎ custom" : "↑↓ nav · ⏎ edit · u unset"} · Tab {mode === "simple" ? "advanced" : "simple"} · 1-7 formula · s save · y copy · c clear · esc close
+          {mode === "simple" ? "↑↓ select · ◀/▶ cycle · ⏎ custom" : "↑↓ nav · ⏎ edit · u unset"} · Tab {mode === "simple" ? "advanced" : "simple"} · 1-9 formula · s save · y copy · c clear · esc close
         </Text>
       )}
       {notice ? (

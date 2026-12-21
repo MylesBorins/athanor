@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { pull } from "../pull/hf.js"
 import { PullAbortedError, type ProgressEvent } from "../pull/download.js"
 
@@ -94,6 +94,19 @@ export function useDownloads(onTaskFinished?: (message: string) => void): Downlo
   const [tasks, setTasks] = useState<InternalTask[]>([])
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      for (const task of tasksRef.current) {
+        if (task.status === "queued" || task.status === "running") {
+          task.abort.abort()
+        }
+      }
+    }
+  }, [])
 
   const queueDownload = useCallback((input: QueueDownloadInput): DownloadTask => {
     const existing = findActiveDuplicate(tasksRef.current, input)
@@ -120,6 +133,7 @@ export function useDownloads(onTaskFinished?: (message: string) => void): Downlo
     setTasks(prev => [base, ...prev])
 
     const handleEvent = (ev: ProgressEvent): void => {
+      if (!mountedRef.current) return
       setTasks(prev => prev.map(task => {
         if (task.id !== id) return task
         if (ev.type === "resolving") {
@@ -154,17 +168,20 @@ export function useDownloads(onTaskFinished?: (message: string) => void): Downlo
       signal: abort.signal,
       onEvent: handleEvent,
       onLine: line => {
+        if (!mountedRef.current) return
         setTasks(prev => prev.map(task =>
           task.id === id ? { ...task, errorLine: line, updatedAt: Date.now() } : task
         ))
       }
     })
       .then(res => {
+        if (!mountedRef.current) return
         const message = `pulled ${res.entry.slug} (port ${res.entry.port})`
         setTasks(prev => markTaskSuccess(prev, id, message))
         onTaskFinished?.(message)
       })
       .catch(err => {
+        if (!mountedRef.current) return
         const failureMessage = err instanceof PullAbortedError ? "pull cancelled" : `pull failed: ${err instanceof Error ? err.message : String(err)}`
         setTasks(prev => markTaskFailure(prev, id, err))
         onTaskFinished?.(failureMessage)

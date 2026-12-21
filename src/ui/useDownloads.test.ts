@@ -224,6 +224,54 @@ describe("useDownloads hook lifecycle", () => {
 
     app.unmount()
   })
+
+  it("aborts active downloads on unmount and ignores late callbacks", async () => {
+    vi.resetModules()
+    const React = await import("react")
+    const ink = await import("ink")
+    const { PassThrough } = await import("node:stream")
+
+    const capturedSignals: AbortSignal[] = []
+    let capturedOnEvent: ((ev: any) => void) | undefined
+    let resolvePull!: (v: { entry: { slug: string; port: number } }) => void
+    const mockPull = vi.fn((opts: any) => {
+      capturedSignals.push(opts.signal)
+      capturedOnEvent = opts.onEvent
+      return new Promise<{ entry: { slug: string; port: number } }>(resolve => {
+        resolvePull = resolve
+      })
+    })
+
+    vi.doMock("../pull/hf.js", () => ({
+      pull: mockPull
+    }))
+
+    const { useDownloads } = await import("./useDownloads.js")
+    const onFinished = vi.fn()
+    const hookRef = { current: null as any }
+    function TestComponent() {
+      hookRef.current = useDownloads(onFinished)
+      return React.createElement(ink.Text, null, `active: ${hookRef.current.activeCount}`)
+    }
+
+    const stream = new PassThrough()
+    const app = ink.render(React.createElement(TestComponent), { stdout: stream as any, stderr: stream as any, patchConsole: false })
+
+    hookRef.current.queueDownload({ repo: "mlx-community/LongDownload" })
+    await new Promise(r => setTimeout(r, 30))
+    expect(capturedSignals).toHaveLength(1)
+    expect(capturedSignals[0]?.aborted).toBe(false)
+
+    // Unmounting must abort the active download
+    app.unmount()
+    expect(capturedSignals[0]?.aborted).toBe(true)
+
+    // Late progress events and promise settlement after unmount must be ignored
+    capturedOnEvent?.({ type: "progress", unit: "B", file: "w.bin", done: 10, total: 100, elapsed: 1, rate: 10 })
+    resolvePull({ entry: { slug: "late", port: 8099 } })
+    await new Promise(r => setTimeout(r, 30))
+    expect(onFinished).not.toHaveBeenCalled()
+  })
 })
 
 

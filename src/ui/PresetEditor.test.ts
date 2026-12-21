@@ -772,4 +772,163 @@ describe("PresetEditor component rendering and keyboard interaction", () => {
     app.unmount()
     vi.useRealTimers()
   })
+
+  it("handles Tab autocomplete inside save dialog without toggling mode, two-step d delete, and hotkey 8", async () => {
+    const { getModel } = await import("../registry/index.js")
+    const { deleteUserFormula, listFormulas } = await import("../presets/recipes.js")
+    for (const f of listFormulas()) {
+      if (f.source === "user") deleteUserFormula(f.name)
+    }
+
+    const testModel: ModelEntry = {
+      id: "unsloth/PresetH24:model.gguf",
+      slug: "preset-h24",
+      path: "/fake/path/preset-h24.gguf",
+      runtime: "llama.cpp",
+      source: { type: "hf", repo: "unsloth/PresetH24", file: "model.gguf" },
+      port: 18089,
+      publish: true,
+      addedAt: Date.now()
+    }
+    upsertModel(testModel)
+
+    const { PresetEditor } = await import("./PresetEditor.js")
+    const onClose = vi.fn()
+    const stream = new PassThrough()
+    const chunks: string[] = []
+    stream.on("data", c => chunks.push(c.toString()))
+
+    const app = ink.render(
+      React.createElement(PresetEditor, {
+        entryId: testModel.id,
+        onClose
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false, debug: true }
+    )
+    await new Promise(r => setTimeout(r, 40))
+
+    // 1. Open save dialog and press Tab -> must autocomplete, NOT switch to [ADVANCED]
+    getHandler()("s", {})
+    await new Promise(r => setTimeout(r, 20))
+    for (let i = 0; i < 30; i++) getHandler()("", { backspace: true })
+    getHandler()("b", {})
+    getHandler()("a", {})
+    getHandler()("l", {})
+    await new Promise(r => setTimeout(r, 20))
+    chunks.length = 0
+    getHandler()("", { tab: true })
+    await new Promise(r => setTimeout(r, 40))
+    const afterTabOut = chunks.join("")
+    expect(afterTabOut).toContain("balanced")
+    expect(afterTabOut).not.toContain("[ADVANCED]")
+    // Cancel save dialog
+    getHandler()("", { escape: true })
+    await new Promise(r => setTimeout(r, 20))
+
+    // 2. Press '8' to apply 8th builtin (ssd-offload)
+    const eighth = listFormulas()[7]
+    expect(eighth?.name).toBe("ssd-offload")
+    getHandler()("8", {})
+    await new Promise(r => setTimeout(r, 30))
+    expect(getModel(testModel.id)?.formula).toMatchObject({
+      runtime: "llama.cpp",
+      llama: { loadMode: "mmap", lazyMode: "on" }
+    })
+
+    // 3. Save a custom formula via dialog so recipesList includes it, then test two-step 'd' delete
+    getHandler()("s", {})
+    await new Promise(r => setTimeout(r, 20))
+    for (let i = 0; i < 30; i++) getHandler()("", { backspace: true })
+    for (const ch of "my-custom-del") getHandler()(ch, {})
+    await new Promise(r => setTimeout(r, 20))
+    getHandler()("", { return: true })
+    await new Promise(r => setTimeout(r, 30))
+    expect(listFormulas().some(f => f.name === "my-custom-del")).toBe(true)
+
+    // First 'd' prompts without deleting
+    chunks.length = 0
+    getHandler()("d", {})
+    await new Promise(r => setTimeout(r, 40))
+    expect(chunks.join("")).toContain('press d again to delete custom formula "my-custom-del"')
+    expect(listFormulas().some(f => f.name === "my-custom-del")).toBe(true)
+
+    // Any other key cancels pending delete
+    getHandler()("", { downArrow: true })
+    await new Promise(r => setTimeout(r, 20))
+    getHandler()("d", {})
+    await new Promise(r => setTimeout(r, 20))
+    expect(listFormulas().some(f => f.name === "my-custom-del")).toBe(true)
+
+    // Pressing 'd' a second time consecutively deletes it
+    getHandler()("d", {})
+    await new Promise(r => setTimeout(r, 30))
+    expect(listFormulas().some(f => f.name === "my-custom-del")).toBe(false)
+
+    app.unmount()
+  })
+
+  it("re-syncs internal entry state when entryId prop changes", async () => {
+    const { getModel } = await import("../registry/index.js")
+    const { deleteUserFormula, listFormulas } = await import("../presets/recipes.js")
+    for (const f of listFormulas()) {
+      if (f.source === "user") deleteUserFormula(f.name)
+    }
+
+    const modelA: ModelEntry = {
+      id: "mlx-community/ModelA-Sync",
+      slug: "model-a-sync",
+      path: "/fake/path/model-a",
+      runtime: "mlx",
+      source: { type: "hf", repo: "mlx-community/ModelA-Sync" },
+      port: 18090,
+      publish: true,
+      addedAt: Date.now()
+    }
+    const modelB: ModelEntry = {
+      id: "mlx-community/ModelB-Sync",
+      slug: "model-b-sync",
+      path: "/fake/path/model-b",
+      runtime: "mlx",
+      source: { type: "hf", repo: "mlx-community/ModelB-Sync" },
+      port: 18091,
+      publish: true,
+      addedAt: Date.now()
+    }
+    upsertModel(modelA)
+    upsertModel(modelB)
+
+    const { PresetEditor } = await import("./PresetEditor.js")
+    const onClose = vi.fn()
+    const stream = new PassThrough()
+    const chunks: string[] = []
+    stream.on("data", c => chunks.push(c.toString()))
+
+    const app = ink.render(
+      React.createElement(PresetEditor, {
+        entryId: modelA.id,
+        onClose
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false, debug: true }
+    )
+    await new Promise(r => setTimeout(r, 40))
+
+    // Rerender with modelB's entryId
+    chunks.length = 0
+    app.rerender(
+      React.createElement(PresetEditor, {
+        entryId: modelB.id,
+        onClose
+      })
+    )
+    await new Promise(r => setTimeout(r, 40))
+    expect(chunks.join("")).toContain("model-b-sync")
+
+    // Apply formula 1 (balanced) -> must update modelB, leaving modelA untouched
+    getHandler()("1", {})
+    await new Promise(r => setTimeout(r, 30))
+    expect(getModel(modelB.id)?.formula).toBeDefined()
+    expect(getModel(modelA.id)?.formula).toBeUndefined()
+
+    app.unmount()
+  })
 })

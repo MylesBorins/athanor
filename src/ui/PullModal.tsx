@@ -7,11 +7,13 @@ export interface PullModalProps {
   onDone: (message: string) => void
   onCancel: () => void
   // When set, pre-fills the repo field and starts the download
-  // immediately, skipping the repo/file prompts. Used by the empty-
-  // state suggestions picker so `⏎` on a starter model goes straight
-  // to "running".
+  // immediately (unless autoStart is false), skipping the repo/file
+  // prompts. Used by the empty-state suggestions picker so `⏎` on a
+  // starter model goes straight to "running".
   initialRepo?: string
   initialFile?: string
+  autoStart?: boolean
+  initialError?: string
 }
 
 interface FileState { done: number; total: number | null }
@@ -40,12 +42,13 @@ function bar(frac: number, width: number): string {
 }
 
 export const PullModal: React.FC<PullModalProps> = ({
-  onDone, onCancel, initialRepo, initialFile
+  onDone, onCancel, initialRepo, initialFile, autoStart = true, initialError
 }) => {
+  const shouldAutoStart = Boolean(initialRepo) && autoStart
   const [repo, setRepo] = useState(initialRepo ?? "")
   const [file, setFile] = useState(initialFile ?? "")
   const [stage, setStage] = useState<"repo" | "file" | "running">(
-    initialRepo ? "running" : "repo"
+    shouldAutoStart ? "running" : initialRepo ? "file" : "repo"
   )
   // Per-file progress. Keyed by tqdm desc (file name). Kept in state
   // rather than a ref so renders stay in sync with updates.
@@ -53,7 +56,7 @@ export const PullModal: React.FC<PullModalProps> = ({
   const [currentFile, setCurrentFile] = useState<string>("")
   const [rate, setRate] = useState<number | null>(null)
   const [stageLabel, setStageLabel] = useState<string>("resolving…")
-  const [errorLine, setErrorLine] = useState<string>("")
+  const [errorLine, setErrorLine] = useState<string>(initialError ?? "")
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => () => { abortRef.current?.abort() }, [])
@@ -77,6 +80,7 @@ export const PullModal: React.FC<PullModalProps> = ({
   }
 
   function startPull(r: string, f: string | undefined): void {
+    setErrorLine("")
     setStage("running")
     const ctl = new AbortController()
     abortRef.current = ctl
@@ -87,20 +91,30 @@ export const PullModal: React.FC<PullModalProps> = ({
       onEvent: handleEvent,
       onLine: l => setErrorLine(l)
     })
-      .then(res => onDone(`pulled ${res.entry.slug} (port ${res.entry.port})`))
+      .then(res => {
+        abortRef.current = null
+        onDone(`pulled ${res.entry.slug} (port ${res.entry.port})`)
+      })
       .catch(err => {
+        abortRef.current = null
         if (err instanceof PullAbortedError) onDone("pull cancelled")
         else onDone(`pull failed: ${err.message ?? err}`)
       })
   }
 
   useEffect(() => {
-    if (initialRepo) startPull(initialRepo, initialFile?.trim() || undefined)
+    if (shouldAutoStart && initialRepo) startPull(initialRepo, initialFile?.trim() || undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useInput((input, key) => {
-    if (stage === "running") { if (key.escape) abortRef.current?.abort(); return }
+    if (stage === "running") {
+      if (key.escape) {
+        if (abortRef.current) abortRef.current.abort()
+        else onCancel()
+      }
+      return
+    }
     if (key.escape) return onCancel()
     if (key.return) {
       if (stage === "repo") { if (!repo.trim()) return; setStage("file"); return }
@@ -140,6 +154,9 @@ export const PullModal: React.FC<PullModalProps> = ({
           <Text dimColor>{humanBytes(totalDone)} / {totalSize > 0 ? humanBytes(totalSize) : "?"}  ·  {humanRate(rate)}  ·  {filesDone}/{files.length} files</Text>
           {errorLine && <Text color="red">{errorLine}</Text>}
         </Box>
+      )}
+      {stage !== "running" && errorLine && (
+        <Box marginTop={1}><Text color="red">{errorLine}</Text></Box>
       )}
       <Box marginTop={1}><Text dimColor>⏎ next/start · esc cancel</Text></Box>
     </Box>

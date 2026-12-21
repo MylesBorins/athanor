@@ -37,6 +37,10 @@ export function useMouseWheel(opts: UseMouseWheelOpts): React.MutableRefObject<n
   useEffect(() => { filteredLenRef.current = filteredLength }, [filteredLength])
   const dimsRef = useRef(dims)
   useEffect(() => { dimsRef.current = dims }, [dims])
+  const setLogScrollRef = useRef(setLogScroll)
+  setLogScrollRef.current = setLogScroll
+  const setSelectedIdxRef = useRef(setSelectedIdx)
+  setSelectedIdxRef.current = setSelectedIdx
   const lastMouseAtRef = useRef(0)
 
   function listEndY(): number {
@@ -74,17 +78,17 @@ export function useMouseWheel(opts: UseMouseWheelOpts): React.MutableRefObject<n
         const down = (cb & 1) === 1
         const y = parseInt(match[3], 10)
         if (modeRef.current === "logs") {
-          if (down) setLogScroll(o => Math.max(0, o - LOG_WHEEL_STEP))
-          else      setLogScroll(o => o + LOG_WHEEL_STEP)
+          if (down) setLogScrollRef.current(o => Math.max(0, o - LOG_WHEEL_STEP))
+          else      setLogScrollRef.current(o => o + LOG_WHEEL_STEP)
         } else if (modeRef.current === "list") {
           const overLogs = y > listEndY()
           if (overLogs) {
-            if (down) setLogScroll(o => Math.max(0, o - LOG_WHEEL_STEP))
-            else      setLogScroll(o => o + LOG_WHEEL_STEP)
+            if (down) setLogScrollRef.current(o => Math.max(0, o - LOG_WHEEL_STEP))
+            else      setLogScrollRef.current(o => o + LOG_WHEEL_STEP)
           } else {
             const len = filteredLenRef.current
             if (len === 0) continue
-            setSelectedIdx(i =>
+            setSelectedIdxRef.current(i =>
               down
                 ? Math.min(i + 1, len - 1)
                 : Math.max(i - 1, 0)
@@ -110,7 +114,7 @@ export function useMouseWheel(opts: UseMouseWheelOpts): React.MutableRefObject<n
       process.off("exit", cleanup)
       cleanup()
     }
-  }, [stdin, stdout, setRawMode, isRawModeSupported, setLogScroll, setSelectedIdx])
+  }, [stdin, stdout, setRawMode, isRawModeSupported])
 
   return lastMouseAtRef
 }

@@ -14,6 +14,7 @@ import { SearchBrowser } from "./SearchBrowser.js"
 import { ConfirmModal } from "./ConfirmModal.js"
 import { TelemetryModal } from "./TelemetryModal.js"
 import type { Suggestion } from "../pull/suggestions.js"
+import type { ModelEntry } from "../types/index.js"
 import { useModelActions } from "./useModelActions.js"
 import { useMouseWheel } from "./useMouseWheel.js"
 import { useAppData } from "./useAppData.js"
@@ -39,15 +40,20 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
   const [message, setMessage] = useState(initialMessage ?? "")
   const [mode, setModeRaw] = useState<Mode>("list")
   const [lastBaseMode, setLastBaseMode] = useState<"list" | "logs">("list")
+  const [modalTargetId, setModalTargetId] = useState<string | null>(null)
+  const modeRef = useRef<Mode>(mode)
+  modeRef.current = mode
+  const selectedRef = useRef<ModelEntry | undefined>(undefined)
 
   const setMode = useCallback((newMode: React.SetStateAction<Mode>) => {
-    setModeRaw(prev => {
-      const next = typeof newMode === "function" ? newMode(prev) : newMode
-      if (next === "list" || next === "logs") {
-        setLastBaseMode(next)
-      }
-      return next
-    })
+    const next = typeof newMode === "function" ? newMode(modeRef.current) : newMode
+    if (next === "list" || next === "logs") {
+      setLastBaseMode(next)
+      setModalTargetId(null)
+    } else if (next === "preset" || next === "confirm-delete") {
+      setModalTargetId(selectedRef.current?.id ?? null)
+    }
+    setModeRaw(next)
   }, [])
   const [filter, setFilter] = useState("")
   const [logScroll, setLogScroll] = useState(0)
@@ -76,8 +82,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
      setInstances,
      instMap,
      sys,
-     instStats,
-     watcherReady
+     instStats
    } = useAppData({ setMessage })
 
   // Auto-focus the first running model the first time we see the
@@ -142,6 +147,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
     const newly = instances.filter(i => !prev.has(i.id))
     prevRunningRef.current = nowIds
     if (newly.length === 0) return
+    if (mode !== "list" && mode !== "logs") return
     const latest = newly.reduce((a, b) => (b.startedAt > a.startedAt ? b : a))
     if (filtered.some(m => m.id === latest.id)) {
       setSelectedId(latest.id)
@@ -151,10 +157,15 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
       setFilter("")
       setSelectedId(latest.id)
     }
-  }, [instances, filtered, models])
+  }, [instances, filtered, models, mode])
 
   const selected = filtered[selectedIdx]
+  selectedRef.current = selected
   const selectedInst = selected ? instMap.get(selected.id) : undefined
+  const modalTarget = useMemo(
+    () => (modalTargetId ? models.find(m => m.id === modalTargetId) : undefined),
+    [modalTargetId, models]
+  )
 
   // Scroll state is scoped to "the currently selected instance's log".
   // Entering logs mode, swapping models, or a log file changing under
@@ -273,7 +284,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
   const presetModalHeight = 24
   const presetTopPad = Math.max(0, Math.floor((dims.rows - presetModalHeight) / 2))
   const presetLeftPad = Math.max(0, Math.floor((dims.cols - presetModalWidth) / 2))
-  const presetOverlay = mode === "preset" && selected
+  const presetOverlay = mode === "preset" && modalTarget
     ? <Box
         width={dims.cols}
         height={dims.rows}
@@ -285,7 +296,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
         ))}
         <Box paddingLeft={presetLeftPad}>
           <PresetEditor
-            entryId={selected.id}
+            entryId={modalTarget.id}
             width={presetModalWidth}
             onClose={msg => {
               if (msg) setMessage(msg)
@@ -301,7 +312,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
   const confirmDeleteModalHeight = 10
   const confirmDeleteTopPad = Math.max(0, Math.floor((dims.rows - confirmDeleteModalHeight) / 2))
   const confirmDeleteLeftPad = Math.max(0, Math.floor((dims.cols - confirmDeleteModalWidth) / 2))
-  const confirmDeleteOverlay = mode === "confirm-delete" && selected
+  const confirmDeleteOverlay = mode === "confirm-delete" && modalTarget
     ? <Box
         width={dims.cols}
         height={dims.rows}
@@ -313,17 +324,17 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
         ))}
         <Box paddingLeft={confirmDeleteLeftPad}>
           <ConfirmModal
-            title={`Delete ${selected.slug}?`}
+            title={`Delete ${modalTarget.slug}?`}
             body={[
               "Delete this model from athanor and remove its files from disk.",
               "",
-              selected.path
+              modalTarget.path
             ]}
             width={confirmDeleteModalWidth}
             confirmLabel="delete"
             cancelLabel="cancel"
             onConfirm={() => {
-              deleteEntry()
+              deleteEntry(modalTarget)
               setMode(models.length <= 1 ? "list" : lastBaseMode)
             }}
             onCancel={() => setMode(lastBaseMode)}
@@ -479,7 +490,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
         {mode === "filter"
           ? <Text wrap="truncate">/ {filter}<Text dimColor>  (esc/⏎ done)</Text></Text>
           : <Text dimColor wrap="truncate">{listHelp}</Text>}
-        {message && watcherReady ? <Text color="yellow" wrap="truncate">{message}</Text> : null}
+        {message ? <Text color="yellow" wrap="truncate">{message}</Text> : null}
       {downloadsOverlay}
       {presetOverlay}
       {confirmDeleteOverlay}
