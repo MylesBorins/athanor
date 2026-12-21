@@ -435,13 +435,13 @@ describe("model-commands", () => {
   })
 
   describe("cmdSync", () => {
-    it("syncs pi and reports exposed model count", async () => {
-      vi.mocked(supervisor.list).mockReturnValueOnce([])
+    it("syncs pi and reports exposed model count without overriding activeDefault", async () => {
+      vi.mocked(supervisor.list).mockReturnValue([makeInstance()])
       vi.mocked(listModels).mockReturnValueOnce([makeModel({ publish: true }), makeModel({ id: "m2", publish: false })])
 
       await cmdSync()
       expect(supervisor.ready).toHaveBeenCalled()
-      expect(syncPiNow).toHaveBeenCalled()
+      expect(syncPiNow).toHaveBeenCalledWith()
       expect(logCalls.join("\n")).toContain("pi sync: 1 model exposed")
     })
   })

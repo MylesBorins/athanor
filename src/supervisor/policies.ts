@@ -26,7 +26,7 @@ export function decide(
     case "multi-active-lru": {
       const overflow = others.length + 1 - Math.max(1, maxConcurrent)
       if (overflow <= 0) return { stopBeforeStart: [] }
-      const sorted = [...others].sort((a, b) => a.startedAt - b.startedAt)
+      const sorted = [...others].sort((a, b) => (a.lastUsedAt ?? a.startedAt) - (b.lastUsedAt ?? b.startedAt))
       return { stopBeforeStart: sorted.slice(0, overflow).map(o => o.id) }
     }
   }

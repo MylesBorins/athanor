@@ -471,18 +471,23 @@ describe("app model service", () => {
     expect(() => deleteModelFromDisk("a")).toThrow("cannot delete model \"a\" while it is running")
   })
 
-  it("deleteModelFromDisk throws when files cannot be removed", async () => {
+  it("deleteModelFromDisk cleans up orphaned registry entry when files are already missing on disk", async () => {
+    const removeModel = vi.fn(() => true)
+    const syncPi = vi.fn()
     vi.doMock("../registry/index.js", () => ({
       getModel: () => ({ ...entry(), path: "/nonexistent/path/for/model" }),
-      removeModel: vi.fn()
+      removeModel
     }))
     vi.doMock("../supervisor/index.js", () => ({
       supervisor: { list: () => [] }
     }))
-    vi.doMock("../sync/pi.js", () => ({ syncPi: vi.fn() }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi }))
 
     const { deleteModelFromDisk } = await import("./models.js")
-    expect(() => deleteModelFromDisk("a")).toThrow("could not remove files from disk for a")
+    const deleted = deleteModelFromDisk("a")
+    expect(deleted.id).toBe("mlx-community/A")
+    expect(removeModel).toHaveBeenCalledWith("mlx-community/A")
+    expect(syncPi).toHaveBeenCalledWith({ instances: [] })
   })
 
   it("stopModel stops all instances when passed --all or undefined", async () => {
@@ -622,6 +627,16 @@ describe("app model service", () => {
     fs.writeFileSync(ggufFile, "gguf-data")
 
     const removeModel = vi.fn(() => true)
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          modelDirs: { ...real.DEFAULT_CONFIG.modelDirs, llama: tmp }
+        })
+      }
+    })
     vi.doMock("../registry/index.js", () => ({
       getModel: () => ({
         ...entry(),
@@ -832,21 +847,27 @@ describe("app model service", () => {
     expect(fs.existsSync(directDir)).toBe(false)
   })
 
-  it("deleteModelFromDisk handles symlinked GGUF files in HF cache", async () => {
-    const hubDir = path.join(os.homedir(), ".cache", "huggingface", "hub")
-    const blobDir = path.join(hubDir, "test-blobs")
+  it("deleteModelFromDisk unlinks symlinked GGUF files in HF cache without deleting shared blobs", async () => {
+    const hubDir = fs.mkdtempSync(path.join(process.env.ATHANOR_HOME!, "hf-symlink-"))
+    const blobDir = path.join(hubDir, "blobs")
     const snapDir = path.join(hubDir, "test-snaps")
     fs.mkdirSync(blobDir, { recursive: true })
     fs.mkdirSync(snapDir, { recursive: true })
     const realBlob = path.join(blobDir, "blob123")
     fs.writeFileSync(realBlob, "binary-data")
     const symlinkFile = path.join(snapDir, "model.gguf")
-    try {
-      fs.symlinkSync(realBlob, symlinkFile)
-    } catch {
-      fs.writeFileSync(symlinkFile, "binary-data")
-    }
+    fs.symlinkSync(realBlob, symlinkFile)
 
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          modelDirs: { ...real.DEFAULT_CONFIG.modelDirs, mlx: hubDir }
+        })
+      }
+    })
     vi.doMock("../registry/index.js", () => ({
       getModel: () => ({
         ...entry(),
@@ -862,7 +883,7 @@ describe("app model service", () => {
     const { deleteModelFromDisk } = await import("./models.js")
     deleteModelFromDisk("a")
     expect(fs.existsSync(symlinkFile)).toBe(false)
-    expect(fs.existsSync(realBlob)).toBe(false)
+    expect(fs.existsSync(realBlob)).toBe(true)
   })
 
   it("deleteModelFromDisk throws when HF entry has no file and is not MLX", async () => {
@@ -892,6 +913,16 @@ describe("app model service", () => {
     fs.writeFileSync(shard1, "part1")
     fs.writeFileSync(shard2, "part2")
 
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          modelDirs: { ...real.DEFAULT_CONFIG.modelDirs, llama: tmp }
+        })
+      }
+    })
     vi.doMock("../registry/index.js", () => ({
       getModel: () => ({
         ...entry(),
@@ -912,5 +943,105 @@ describe("app model service", () => {
     deleteModelFromDisk("a")
     expect(fs.existsSync(shard1)).toBe(false)
     expect(fs.existsSync(shard2)).toBe(false)
+  })
+
+  it("deleteModelFromDisk refuses to remove HF GGUF outside allowed model directories", async () => {
+    const tmp = fs.mkdtempSync(path.join(process.env.ATHANOR_HOME!, "outside-gguf-"))
+    const outsideFile = path.join(tmp, "escape.gguf")
+    fs.writeFileSync(outsideFile, "data")
+
+    vi.doMock("../registry/index.js", () => ({
+      getModel: () => ({
+        ...entry(),
+        runtime: "llama.cpp" as const,
+        path: outsideFile,
+        source: { type: "hf" as const, repo: "org/repo", file: "escape.gguf" }
+      }),
+      removeModel: vi.fn()
+    }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doUnmock("../config/index.js")
+
+    const { deleteModelFromDisk } = await import("./models.js")
+    expect(() => deleteModelFromDisk("a")).toThrow("refusing to remove model outside allowed model directories")
+    expect(fs.existsSync(outsideFile)).toBe(true)
+  })
+
+  it("deleteModelFromDisk unlinks local symlinks without deleting their target", async () => {
+    const tmp = fs.mkdtempSync(path.join(process.env.ATHANOR_HOME!, "local-symlink-"))
+    const realTarget = path.join(tmp, "precious.gguf")
+    const linkPath = path.join(tmp, "link.gguf")
+    fs.writeFileSync(realTarget, "keep-me")
+    fs.symlinkSync(realTarget, linkPath)
+
+    vi.doMock("../registry/index.js", () => ({
+      getModel: () => ({
+        ...entry(),
+        runtime: "llama.cpp" as const,
+        path: linkPath,
+        source: { type: "local" as const }
+      }),
+      removeModel: () => true
+    }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi: vi.fn() }))
+
+    const { deleteModelFromDisk } = await import("./models.js")
+    deleteModelFromDisk("a")
+    expect(fs.existsSync(linkPath)).toBe(false)
+    expect(fs.existsSync(realTarget)).toBe(true)
+  })
+
+  it("deleteModelFromDisk preserves sibling snapshots in an MLX models-- directory", async () => {
+    const hubDir = fs.mkdtempSync(path.join(process.env.ATHANOR_HOME!, "mlx-multi-snap-"))
+    const modelRepoDir = path.join(hubDir, "models--mlx-community--Multi")
+    const snap1 = path.join(modelRepoDir, "snapshots", "rev1")
+    const snap2 = path.join(modelRepoDir, "snapshots", "rev2")
+    fs.mkdirSync(snap1, { recursive: true })
+    fs.mkdirSync(snap2, { recursive: true })
+    fs.writeFileSync(path.join(snap1, "config.json"), "{}")
+    fs.writeFileSync(path.join(snap2, "config.json"), "{}")
+
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          modelDirs: { ...real.DEFAULT_CONFIG.modelDirs, mlx: hubDir }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      getModel: () => ({ ...entry(), path: snap1 }),
+      removeModel: () => true
+    }))
+    vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi: vi.fn() }))
+
+    const { deleteModelFromDisk } = await import("./models.js")
+    deleteModelFromDisk("a")
+    expect(fs.existsSync(snap1)).toBe(false)
+    expect(fs.existsSync(snap2)).toBe(true)
+    expect(fs.existsSync(modelRepoDir)).toBe(true)
+  })
+
+  it("removeModelEntry refuses to remove a currently running model", async () => {
+    vi.doMock("../registry/index.js", () => ({
+      getModel: () => entry(),
+      removeModel: vi.fn(() => true)
+    }))
+    vi.doMock("../supervisor/index.js", () => ({
+      supervisor: {
+        list: () => [{
+          id: "mlx-community/A", slug: "a", runtime: "mlx" as const, port: 8081,
+          pid: 123, startedAt: 0, status: "running" as const, logFile: "/tmp/a.log"
+        }]
+      }
+    }))
+    vi.doMock("../sync/pi.js", () => ({ syncPi: vi.fn() }))
+
+    const { removeModelEntry } = await import("./models.js")
+    expect(() => removeModelEntry("a")).toThrow("cannot remove model \"a\" while it is running")
   })
 })

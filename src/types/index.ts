@@ -216,6 +216,7 @@ export interface ActiveInstance {
   port: number
   pid: number
   startedAt: number
+  lastUsedAt?: number
   status: InstanceStatus
   logFile: string
   spawnStartedAt?: number

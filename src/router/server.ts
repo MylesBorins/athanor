@@ -11,9 +11,9 @@ import type { TelemetryRecord, LlamaConfig } from "../types/index.js"
 import { resolveByRuntimeModelId, runtimeModelId, mergedConfigFor } from "../adapters/index.js"
 import { begin, end } from "../supervisor/inflight.js"
 import { recoverLiveInstances } from "../supervisor/reconcile.js"
-import { updateLiveRouterStats, clearLiveRouterStats, startLiveRequest, sampleProcessStats } from "../supervisor/metrics.js"
+import { updateLiveRouterStats, clearLiveRouterStats, startLiveRequest, sampleProcessStatsAsync } from "../supervisor/metrics.js"
 import { saveTelemetryRecord, parseLogTelemetry } from "../supervisor/telemetry.js"
-import { tailLog, logFilePath } from "../supervisor/logs.js"
+import { logFilePath } from "../supervisor/logs.js"
 import { pidAlive } from "../supervisor/state.js"
 
 // OpenAI-compatible proxy fronting every exposed athanor model on a
@@ -27,7 +27,18 @@ import { pidAlive } from "../supervisor/state.js"
 
 // Request headers that fetch() recomputes or that would break the
 // upstream connection if we forwarded them verbatim.
-const STRIP_REQ = new Set(["host", "content-length", "connection", "accept-encoding"])
+const STRIP_REQ = new Set([
+  "host",
+  "content-length",
+  "connection",
+  "accept-encoding",
+  "transfer-encoding",
+  "keep-alive",
+  "te",
+  "trailer",
+  "upgrade",
+  "proxy-connection"
+])
 // Response headers Node's http server recomputes. Forwarding these
 // would produce duplicate or conflicting framing.
 const STRIP_RES = new Set(["content-length", "transfer-encoding", "connection"])
@@ -173,8 +184,13 @@ async function waitForUpstreamModelList(
   const slug = entry?.slug ?? "(unknown)"
 
   while (Date.now() - startedAt < timeoutMs) {
+    const remainingMs = timeoutMs - (Date.now() - startedAt)
+    if (remainingMs <= 0) break
     try {
-      const resp = await fetch(`http://127.0.0.1:${inst.port}/v1/models`, { method: "GET" })
+      const resp = await fetch(`http://127.0.0.1:${inst.port}/v1/models`, {
+        method: "GET",
+        signal: AbortSignal.timeout(Math.min(1500, remainingMs))
+      })
       if (resp.ok) return inst
     } catch (err) {
       lastErr = err
@@ -256,6 +272,26 @@ class SSETokenCounter extends Transform {
   }
 }
 
+
+function readLogFromOffset(filepath: string, offset: number, maxBytes = 4096): string {
+  try {
+    const st = fs.statSync(filepath)
+    if (st.size <= offset) return ""
+    const start = Math.max(offset, st.size - maxBytes)
+    const length = st.size - start
+    if (length <= 0) return ""
+    const buf = Buffer.alloc(length)
+    const fd = fs.openSync(filepath, "r")
+    try {
+      fs.readSync(fd, buf, 0, length, start)
+    } finally {
+      fs.closeSync(fd)
+    }
+    return buf.toString("utf8")
+  } catch {
+    return ""
+  }
+}
 
 // Pull out the OpenAI chat-completion parameters the client actually sent,
 // so the model-resolution log line shows the effective generation config.
@@ -357,7 +393,7 @@ async function proxy(
 
   routerLog(`[router] ${req.method} ${req.url ?? ""} model resolved ${JSON.stringify({ model: requestedModel, runtimeId: entry.id, slug: entry.slug, flags: extractFlags(parsed) })}`)
 
-  let inst
+  let inst: Awaited<ReturnType<typeof ensureRequestTarget>>
   try {
     inst = await ensureRequestTarget(entry)
   } catch (err) {
@@ -370,6 +406,21 @@ async function proxy(
   }
 
   routerLog(`[router] using upstream ${JSON.stringify({ slug: entry.slug, port: inst.port })}`)
+  supervisor.touch?.(entry.id)
+
+  const getLogOffset = (target: typeof inst): number => {
+    if (!target) return 0
+    const pid = "pid" in target ? target.pid : undefined
+    const file = (target as { logFile?: string }).logFile || (pid !== undefined ? logFilePath(entry.slug, pid) : "")
+    if (!file) return 0
+    try {
+      return fs.statSync(file).size
+    } catch {
+      return 0
+    }
+  }
+  let logStartOffset = getLogOffset(inst)
+  let completed2xx = false
 
   const headers: Record<string, string> = {}
   for (const [k, v] of Object.entries(req.headers)) {
@@ -431,8 +482,11 @@ async function proxy(
         if (!retryInst) {
           return sendJson(res, 503, { error: `failed to resolve active target for ${entry.slug} after upstream failure` })
         }
-        const retryUrl = `http://127.0.0.1:${retryInst.port}${req.url ?? "/"}`
-        routerLog(`[router] retrying upstream after failure ${JSON.stringify({ slug: entry.slug, port: retryInst.port, url: retryUrl })}`)
+        inst = retryInst
+        supervisor.touch?.(entry.id)
+        logStartOffset = getLogOffset(inst)
+        const retryUrl = `http://127.0.0.1:${inst.port}${req.url ?? "/"}`
+        routerLog(`[router] retrying upstream after failure ${JSON.stringify({ slug: entry.slug, port: inst.port, url: retryUrl })}`)
         upstream = await fetch(retryUrl, { method: req.method, headers, body, signal: clientAbortCtrl.signal })
       } catch (retryErr) {
         return sendJson(res, 502, { error: `upstream fetch failed: ${String(retryErr)}` })
@@ -444,7 +498,12 @@ async function proxy(
       if (!STRIP_RES.has(k.toLowerCase())) outHeaders[k] = v
     })
     res.writeHead(upstream.status, outHeaders)
-    if (!upstream.body) { res.end(); return }
+    const is2xx = upstream.status >= 200 && upstream.status < 300
+    if (!upstream.body) {
+      if (is2xx && !clientAbortCtrl.signal.aborted) completed2xx = true
+      res.end()
+      return
+    }
 
     tokenCounter = new SSETokenCounter(startMs, (tokens, elapsedMs) => {
       updateLiveRouterStats(entry.id, tokens, elapsedMs, "generating")
@@ -479,6 +538,7 @@ async function proxy(
         activeCounter,
         res
       )
+      if (is2xx && !clientAbortCtrl.signal.aborted) completed2xx = true
     } catch {
       // Client disconnected or upstream errored mid-stream; both ends
       // are closed by pipeline on rejection.
@@ -491,14 +551,16 @@ async function proxy(
     res.off("close", onClientClose)
     end(entry.id)
 
-    // Schedule telemetry recording asynchronously
-    const duration = Date.now() - startMs
-    const modelEntry = entry
-    const requestBody = parsed
-    const instPid = inst && "pid" in inst ? inst.pid : undefined
-    const instLogFile = (inst as { logFile?: string })?.logFile
+    if (completed2xx) {
+      // Schedule telemetry recording asynchronously
+      const duration = Date.now() - startMs
+      const modelEntry = entry
+      const requestBody = parsed
+      const instPid = inst && "pid" in inst ? inst.pid : undefined
+      const instLogFile = (inst as { logFile?: string })?.logFile
+      const offsetAtStart = logStartOffset
 
-    setTimeout(async () => {
+      const telemetryTimer = setTimeout(async () => {
       try {
         const logFile = instLogFile || (instPid !== undefined ? logFilePath(modelEntry.slug, instPid) : "")
 
@@ -526,16 +588,18 @@ async function proxy(
           }
         }
 
-        // Try to read log timings
+        // Try to read log timings from newly appended bytes only
         let logStats: Record<string, unknown> = {}
         if (instPid) {
           let attempts = 0
           while (attempts < 4) {
             if (fs.existsSync(logFile)) {
-              const content = tailLog(logFile, 4096)
-              logStats = parseLogTelemetry(content) as unknown as Record<string, unknown>
-              if (logStats.generatedTokens !== undefined) {
-                break
+              const content = readLogFromOffset(logFile, offsetAtStart, 4096)
+              if (content) {
+                logStats = parseLogTelemetry(content) as unknown as Record<string, unknown>
+                if (logStats.generatedTokens !== undefined) {
+                  break
+                }
               }
             }
             await new Promise(resolve => setTimeout(resolve, 80))
@@ -577,10 +641,10 @@ async function proxy(
         const contextSize = mcfg.ctxSize || mcfg.contextWindow || 2048
         const contextUtilization = contextSize > 0 ? (promptTokens + generatedTokens) / contextSize : 0
         
-        // Sample memory usage
+        // Sample memory usage asynchronously so active SSE streams are not stalled
         let peakMemoryBytes: number | undefined
         if (instPid) {
-          const procStats = sampleProcessStats([instPid])
+          const procStats = await sampleProcessStatsAsync([instPid])
           peakMemoryBytes = procStats?.get(instPid)?.rssBytes
         }
 
@@ -623,7 +687,9 @@ async function proxy(
       } catch (err) {
         routerLog(`[router] failed to record telemetry: ${String(err)}`)
       }
-    }, 150)
+      }, 150)
+      telemetryTimer.unref?.()
+    }
   }
 }
 
@@ -684,7 +750,7 @@ async function handle(
   }
 
   if (req.method === "GET" && url.pathname === "/health") {
-    res.writeHead(200, { "content-type": "text/plain" }); res.end("ok")
+    res.writeHead(200, { "content-type": "text/plain", "x-athanor-router": "1" }); res.end("ok")
     if (verbose) routerLog(`[res] ${req.method} ${req.url ?? ""} 200 ${Date.now() - startMs}ms`)
     return
   }

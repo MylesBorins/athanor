@@ -14,12 +14,28 @@ function shouldManageIngress(): boolean {
   return loadConfig().router.enabled
 }
 
-async function routerHealthy(host: string, port: number): Promise<boolean> {
+async function routerHealthy(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
   try {
-    const res = await fetch(`http://${host}:${port}/health`)
-    return res.ok
+    const res = await fetch(`http://${host}:${port}/health`, {
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs))
+    })
+    if (!res.ok) return false
+    if (typeof res.headers?.get === "function" && res.headers.get("x-athanor-router") !== "1") {
+      return false
+    }
+    return true
   } catch {
     return false
+  }
+}
+
+async function stopRouterPid(pid: number, waitMs = 500): Promise<void> {
+  if (!pidAlive(pid)) return
+  try { process.kill(pid, "SIGTERM") } catch { /* already gone */ }
+  const deadline = Date.now() + waitMs
+  while (Date.now() < deadline) {
+    if (!pidAlive(pid)) return
+    await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
 
@@ -30,7 +46,14 @@ async function currentRouterProcess(): Promise<PersistedRouter | undefined> {
     clearPersistedRouter()
     return undefined
   }
+  const cfg = loadConfig().router
+  if (persisted.host !== cfg.host || persisted.port !== cfg.port) {
+    await stopRouterPid(persisted.pid)
+    clearPersistedRouter()
+    return undefined
+  }
   if (!(await routerHealthy(persisted.host, persisted.port))) {
+    await stopRouterPid(persisted.pid)
     clearPersistedRouter()
     return undefined
   }
@@ -40,7 +63,9 @@ async function currentRouterProcess(): Promise<PersistedRouter | undefined> {
 async function waitForRouterHealthy(host: string, port: number, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (await routerHealthy(host, port)) return
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    if (await routerHealthy(host, port, Math.min(1500, remaining))) return
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`router did not become healthy on http://${host}:${port} within ${timeoutMs}ms`)
@@ -77,7 +102,12 @@ export async function ensureIngress(): Promise<PersistedRouter | undefined> {
     port: cfg.port,
     startedAt: Date.now()
   }
-  await waitForRouterHealthy(router.host, router.port)
+  try {
+    await waitForRouterHealthy(router.host, router.port)
+  } catch (err) {
+    await stopRouterPid(child.pid)
+    throw err
+  }
   savePersistedRouter(router)
   return router
 }
@@ -94,7 +124,7 @@ export async function stopIngressIfIdle(stopInProcess: () => Promise<void>): Pro
     return
   }
 
-  try { process.kill(persisted.pid, "SIGTERM") } catch { /* already gone */ }
+  await stopRouterPid(persisted.pid)
   clearPersistedRouter()
 }
 
@@ -102,7 +132,7 @@ export async function reconcileIngressForCurrentState(): Promise<void> {
   const persisted = getPersistedRouter()
   if (!shouldManageIngress()) {
     if (persisted && pidAlive(persisted.pid) && await routerHealthy(persisted.host, persisted.port)) {
-      try { process.kill(persisted.pid, "SIGTERM") } catch { /* already gone */ }
+      await stopRouterPid(persisted.pid)
     }
     clearPersistedRouter()
     return

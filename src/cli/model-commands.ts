@@ -231,9 +231,7 @@ export async function cmdRm(idOrSlug: string, opts?: { yes?: boolean }): Promise
 
 export async function cmdSync(): Promise<void> {
   await supervisor.ready()
-  const instances = supervisor.list()
-  const active = instances[0]
-  await syncPiNow(active)
+  await syncPiNow()
   const n = listModels().filter(m => m.publish).length
   ok(`pi sync: ${style.bold(String(n))} model${n === 1 ? "" : "s"} exposed`)
 }

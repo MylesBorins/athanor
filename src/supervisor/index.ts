@@ -156,6 +156,13 @@ export class Supervisor extends EventEmitter {
     return this.instances.get(id)
   }
 
+  touch(id: string, at = Date.now()): void {
+    const inst = this.instances.get(id)
+    if (!inst) return
+    inst.lastUsedAt = at
+    this.persist()
+  }
+
   async start(entry: ModelEntry): Promise<ActiveInstance> {
     await this.ready()
     const pending = this.pendingStarts.get(entry.id)
@@ -266,6 +273,7 @@ export class Supervisor extends EventEmitter {
         port: entry.port,
         pid: childPid,
         startedAt: now,
+        lastUsedAt: now,
         status: "starting",
         logFile: logFilePath(entry.slug, childPid),
         spawnStartedAt: now,
@@ -339,10 +347,12 @@ export class Supervisor extends EventEmitter {
           spawnPromise
         ])
         detachStartupListeners()
+        const healthyNow = Date.now()
         instance.status = "running"
-        instance.healthyAt = Date.now()
+        instance.healthyAt = healthyNow
+        instance.lastUsedAt = healthyNow
         this.persist()
-        touchModelLastUsed(entry.id, Date.now())
+        touchModelLastUsed(entry.id, healthyNow)
         this.emit("running", instance)
         return instance
       } catch (err) {
@@ -419,6 +429,7 @@ export class Supervisor extends EventEmitter {
 
   async stopAll(opts?: { drain?: boolean }): Promise<boolean> {
     await this.ready()
+    this.syncWithPersistedState()
     const ids = [...this.instances.keys()]
     if (ids.length === 0) return false
     for (const id of ids) await this.stop(id, opts)

@@ -49,4 +49,16 @@ describe("supervisor policies", () => {
     )
     expect(d.stopBeforeStart).toEqual([])
   })
+
+  it("multi-active-lru evicts least-recently-used by lastUsedAt rather than startedAt", () => {
+    const d = decide(
+      "multi-active-lru", 2,
+      [
+        { ...inst("a", 1), lastUsedAt: 100 },
+        { ...inst("b", 3), lastUsedAt: 50 }
+      ],
+      target
+    )
+    expect(d.stopBeforeStart).toEqual(["b"])
+  })
 })

@@ -39,6 +39,7 @@ describe("startRouter", () => {
     vi.doUnmock("../config/index.js")
     vi.doUnmock("../registry/index.js")
     vi.doUnmock("../supervisor/index.js")
+    vi.doUnmock("../supervisor/telemetry.js")
   })
 
   it("is a no-op when router.enabled is false", async () => {
@@ -393,6 +394,7 @@ describe("startRouter", () => {
     // GET /health
     const resHealth = await fetch(`http://127.0.0.1:${address.port}/health`)
     expect(resHealth.status).toBe(200)
+    expect(resHealth.headers.get("x-athanor-router")).toBe("1")
     expect(await resHealth.text()).toBe("ok")
 
     // GET /unknown -> 404
@@ -557,15 +559,7 @@ describe("startRouter", () => {
   it("records rich telemetry for non-streaming completions including logs, process stats, and llama speculative metrics", async () => {
     const tmpLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-router-test-"))
     const logFile = path.join(tmpLogDir, "test-llama.log")
-    fs.writeFileSync(
-      logFile,
-      [
-        "prompt eval time = 100.0 ms / 40 tokens (400.0 tokens per second)",
-        "eval time = 400.0 ms / 20 tokens (50.0 tokens per second)",
-        "spec acceptance = 80.0%"
-      ].join("\n"),
-      "utf8"
-    )
+    fs.writeFileSync(logFile, "", "utf8")
 
     const upstream = await new Promise<{ port: number; close: () => Promise<void> }>(resolve => {
       const server = http.createServer((req, res) => {
@@ -575,6 +569,15 @@ describe("startRouter", () => {
           return
         }
         if (req.url === "/v1/chat/completions") {
+          fs.appendFileSync(
+            logFile,
+            [
+              "prompt eval time = 100.0 ms / 40 tokens (400.0 tokens per second)",
+              "eval time = 400.0 ms / 20 tokens (50.0 tokens per second)",
+              "spec acceptance = 80.0%"
+            ].join("\n") + "\n",
+            "utf8"
+          )
           res.writeHead(200, { "content-type": "application/json" })
           res.end(JSON.stringify({
             id: "cmpl-123",
@@ -698,11 +701,7 @@ describe("startRouter", () => {
   it("records MLX compilation time in telemetry from supervisor log", async () => {
     const tmpLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-router-mlx-"))
     const logFile = path.join(tmpLogDir, "mlx-model.log")
-    fs.writeFileSync(
-      logFile,
-      "compiler compile time = 85.5 ms\nGeneration: 12 tokens 24.0 tokens-per-sec\n",
-      "utf8"
-    )
+    fs.writeFileSync(logFile, "", "utf8")
 
     const upstream = await new Promise<{ port: number; close: () => Promise<void> }>(resolve => {
       const server = http.createServer((req, res) => {
@@ -712,6 +711,11 @@ describe("startRouter", () => {
           return
         }
         if (req.url === "/v1/chat/completions") {
+          fs.appendFileSync(
+            logFile,
+            "compiler compile time = 85.5 ms\nGeneration: 12 tokens 24.0 tokens-per-sec\n",
+            "utf8"
+          )
           res.writeHead(200, { "content-type": "application/json" })
           res.end(JSON.stringify({
             choices: [{ message: { role: "assistant", content: "MLX response" } }],
@@ -1426,6 +1430,197 @@ describe("startRouter", () => {
 
     await stopRouter()
     await new Promise<void>(resolve => blocker.close(() => resolve()))
+  })
+
+  it("strips hop-by-hop headers including transfer-encoding when forwarding buffered POSTs", async () => {
+    let seenHeaders: http.IncomingHttpHeaders = {}
+    const upstream = await new Promise<{ port: number; close: () => Promise<void> }>(resolve => {
+      const server = http.createServer((req, res) => {
+        seenHeaders = req.headers
+        req.resume()
+        req.on("end", () => {
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify({ ok: true }))
+        })
+      })
+      server.listen(0, "127.0.0.1", () => {
+        resolve({
+          port: (server.address() as AddressInfo).port,
+          close: () => new Promise<void>((resClose, rej) => server.close(err => err ? rej(err) : resClose()))
+        })
+      })
+    })
+
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 0 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [{
+        id: "mlx-community/HopModel",
+        slug: "hop-model",
+        path: "/cache/hop",
+        runtime: "mlx",
+        source: { type: "hf", repo: "mlx-community/HopModel" },
+        port: upstream.port,
+        publish: true,
+        addedAt: 0
+      }]
+    }))
+    vi.doMock("../supervisor/index.js", () => ({
+      supervisor: {
+        ready: vi.fn(async () => {}),
+        get: () => ({ port: upstream.port, status: "running", pid: process.pid }),
+        list: () => [],
+        touch: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        stopAll: vi.fn(),
+        restart: vi.fn()
+      }
+    }))
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const server = startRouter({ silent: true })
+    await new Promise<void>(resListen => server!.once("listening", resListen))
+    const address = server!.address() as AddressInfo
+
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({
+        host: "127.0.0.1",
+        port: address.port,
+        path: "/v1/chat/completions",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "transfer-encoding": "chunked",
+          "keep-alive": "timeout=5",
+          "te": "trailers",
+          "proxy-connection": "keep-alive",
+          "x-custom": "kept"
+        }
+      }, res => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on("error", reject)
+      req.end(JSON.stringify({ model: "mlx-community/HopModel", messages: [{ role: "user", content: "hi" }] }))
+    })
+
+    expect(status).toBe(200)
+    expect(seenHeaders["content-length"]).toBeDefined()
+    expect(seenHeaders["transfer-encoding"]).toBeUndefined()
+    expect(seenHeaders["keep-alive"]).toBeUndefined()
+    expect(seenHeaders["te"]).toBeUndefined()
+    expect(seenHeaders["proxy-connection"]).toBeUndefined()
+    expect(seenHeaders["x-custom"]).toBe("kept")
+
+    await stopRouter()
+    await upstream.close()
+  })
+
+  it("skips telemetry on 5xx responses and ignores stale pre-request log lines", async () => {
+    const tmpLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-router-stale-"))
+    const logFile = path.join(tmpLogDir, "stale.log")
+    fs.writeFileSync(
+      logFile,
+      "eval time = 400.0 ms / 999 tokens (99.0 tokens per second)\n",
+      "utf8"
+    )
+    let statusToSend = 500
+    const upstream = await new Promise<{ port: number; close: () => Promise<void> }>(resolve => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(statusToSend, { "content-type": "application/json" })
+        res.end(JSON.stringify(statusToSend >= 400 ? { error: "boom" } : { choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } }))
+      })
+      server.listen(0, "127.0.0.1", () => {
+        resolve({
+          port: (server.address() as AddressInfo).port,
+          close: () => new Promise<void>((resClose, rej) => server.close(err => err ? rej(err) : resClose()))
+        })
+      })
+    })
+
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 0 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [{
+        id: "mlx-community/StaleModel",
+        slug: "stale-model",
+        path: "/cache/stale",
+        runtime: "mlx",
+        source: { type: "hf", repo: "mlx-community/StaleModel" },
+        port: upstream.port,
+        publish: true,
+        addedAt: 0
+      }]
+    }))
+    vi.doMock("../supervisor/index.js", () => ({
+      supervisor: {
+        ready: vi.fn(async () => {}),
+        get: () => ({ id: "mlx-community/StaleModel", port: upstream.port, pid: process.pid, logFile, status: "running" }),
+        list: () => [],
+        touch: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        stopAll: vi.fn(),
+        restart: vi.fn()
+      }
+    }))
+
+    const { startRouter, stopRouter } = await import("./server.js")
+    const { clearTelemetryHistory, loadTelemetryHistory } = await import("../supervisor/telemetry.js")
+    clearTelemetryHistory()
+
+    const server = startRouter({ silent: true })
+    await new Promise<void>(resListen => server!.once("listening", resListen))
+    const address = server!.address() as AddressInfo
+
+    // 1. 500 error should not record telemetry at all
+    statusToSend = 500
+    const resErr = await fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mlx-community/StaleModel", messages: [{ role: "user", content: "hi" }] })
+    })
+    expect(resErr.status).toBe(500)
+    await new Promise(r => setTimeout(r, 250))
+    expect(loadTelemetryHistory().filter(r => r.modelId === "mlx-community/StaleModel")).toHaveLength(0)
+
+    // 2. 200 response with no new log bytes must NOT attribute the pre-existing 999 tokens
+    statusToSend = 200
+    const resOk = await fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mlx-community/StaleModel", messages: [{ role: "user", content: "hi" }] })
+    })
+    expect(resOk.status).toBe(200)
+    const deadline = Date.now() + 2000
+    let records = loadTelemetryHistory().filter(r => r.modelId === "mlx-community/StaleModel")
+    while (records.length === 0 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 50))
+      records = loadTelemetryHistory().filter(r => r.modelId === "mlx-community/StaleModel")
+    }
+    expect(records).toHaveLength(1)
+    expect(records[0].generatedTokens).toBe(3)
+
+    await stopRouter()
+    await upstream.close()
+    fs.rmSync(tmpLogDir, { recursive: true, force: true })
   })
 })
 

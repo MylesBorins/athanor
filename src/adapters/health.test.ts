@@ -117,4 +117,24 @@ describe("probeHealth / waitForHealthy (real local server)", () => {
       waitForHealthy("llama.cpp", 1, { timeoutMs: 200, intervalMs: 50 })
     ).rejects.toThrow(/did not become healthy/)
   })
+
+  it("waitForHealthy aborts promptly during sleep or hung probe when abort signal fires", async () => {
+    const srv = await startServer({
+      "/health": (_req, _res) => {
+        // Never respond so the probe stays in flight until aborted
+      }
+    })
+    servers.push(srv)
+    const ctrl = new AbortController()
+    const startedAt = Date.now()
+    setTimeout(() => ctrl.abort(), 50)
+    await expect(
+      waitForHealthy("llama.cpp", srv.port, {
+        timeoutMs: 10_000,
+        intervalMs: 5_000,
+        abort: ctrl.signal
+      })
+    ).rejects.toThrow("aborted")
+    expect(Date.now() - startedAt).toBeLessThan(1000)
+  })
 })
