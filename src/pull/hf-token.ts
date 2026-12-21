@@ -22,8 +22,8 @@ export function readHfToken(): string | undefined {
 }
 
 function resolve(): string | undefined {
-  const envToken = process.env.HF_TOKEN ?? process.env.HUGGING_FACE_HUB_TOKEN
-  if (envToken) return envToken.trim() || undefined
+  const envToken = process.env.HF_TOKEN?.trim() || process.env.HUGGING_FACE_HUB_TOKEN?.trim()
+  if (envToken) return envToken
 
   const tokenPath = process.env.HF_TOKEN_PATH?.trim()
     || (process.env.HF_HOME?.trim() ? path.join(process.env.HF_HOME.trim(), "token") : undefined)

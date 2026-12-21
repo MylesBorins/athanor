@@ -204,6 +204,7 @@ export function materializeRegistryEntry(input: RegistryMaterializeInput): Regis
   const desiredSlug = slugify(sourceAwareName(input.runtime, input.source, input.name))
   const slug = uniqueSlug(desiredSlug, snap.slugs)
   const port = allocatePort(snap.ports)
+  const isFileSizeOnly = input.metadataSource === "file_size_only"
   const entry: ModelEntry = {
     id: input.id,
     slug,
@@ -223,18 +224,20 @@ export function materializeRegistryEntry(input: RegistryMaterializeInput): Regis
       : {}),
     ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
     ...(input.mmprojPath ? { mmprojPath: input.mmprojPath } : {}),
-    ...(input.architectureFamily ? { architectureFamily: input.architectureFamily } : {}),
-    ...(input.trainedContextLength ? { trainedContextLength: input.trainedContextLength } : {}),
-    ...(input.quantization ? { quantization: input.quantization } : {}),
-    ...(input.paramCount ? { paramCount: input.paramCount } : {}),
-    ...(input.isMoe ? { isMoe: input.isMoe } : {}),
-    ...(input.activeParams ? { activeParams: input.activeParams } : {}),
-    ...(input.expertCount ? { expertCount: input.expertCount } : {}),
-    ...(input.expertUsedCount ? { expertUsedCount: input.expertUsedCount } : {}),
     ...(input.metadataSource ? { metadataSource: input.metadataSource } : {}),
-    ...(input.headCount ? { headCount: input.headCount } : {}),
-    ...(input.kvHeadCount ? { kvHeadCount: input.kvHeadCount } : {}),
-    ...(input.gqaRatio ? { gqaRatio: input.gqaRatio } : {})
+    ...(!isFileSizeOnly ? {
+      ...(input.architectureFamily ? { architectureFamily: input.architectureFamily } : {}),
+      ...(input.trainedContextLength ? { trainedContextLength: input.trainedContextLength } : {}),
+      ...(input.quantization ? { quantization: input.quantization } : {}),
+      ...(input.paramCount ? { paramCount: input.paramCount } : {}),
+      ...(input.isMoe !== undefined ? { isMoe: input.isMoe } : {}),
+      ...(input.activeParams ? { activeParams: input.activeParams } : {}),
+      ...(input.expertCount ? { expertCount: input.expertCount } : {}),
+      ...(input.expertUsedCount ? { expertUsedCount: input.expertUsedCount } : {}),
+      ...(input.headCount ? { headCount: input.headCount } : {}),
+      ...(input.kvHeadCount ? { kvHeadCount: input.kvHeadCount } : {}),
+      ...(input.gqaRatio ? { gqaRatio: input.gqaRatio } : {})
+    } : {})
   }
 
   // Enforced safe default: if a model's template defaults to an expensive effort
@@ -301,18 +304,7 @@ function updateExistingEntry(existing: ModelEntry, input: RegistryMaterializeInp
     changed = true
   }
 
-  changed = replaceDetectedField(existing, "architectureFamily", input.architectureFamily) || changed
-  changed = replaceDetectedField(existing, "trainedContextLength", input.trainedContextLength) || changed
-  changed = replaceDetectedField(existing, "quantization", input.quantization) || changed
-  changed = replaceDetectedField(existing, "paramCount", input.paramCount) || changed
-  changed = replaceDetectedField(existing, "isMoe", input.isMoe) || changed
-  changed = replaceDetectedField(existing, "activeParams", input.activeParams) || changed
-  changed = replaceDetectedField(existing, "expertCount", input.expertCount) || changed
-  changed = replaceDetectedField(existing, "expertUsedCount", input.expertUsedCount) || changed
   changed = replaceDetectedField(existing, "metadataSource", input.metadataSource) || changed
-  changed = replaceDetectedField(existing, "headCount", input.headCount) || changed
-  changed = replaceDetectedField(existing, "kvHeadCount", input.kvHeadCount) || changed
-  changed = replaceDetectedField(existing, "gqaRatio", input.gqaRatio) || changed
 
   if (input.metadataSource === "file_size_only") {
     changed = clearDetectedField(existing, "architectureFamily") || changed
@@ -326,6 +318,18 @@ function updateExistingEntry(existing: ModelEntry, input: RegistryMaterializeInp
     changed = clearDetectedField(existing, "headCount") || changed
     changed = clearDetectedField(existing, "kvHeadCount") || changed
     changed = clearDetectedField(existing, "gqaRatio") || changed
+  } else {
+    changed = replaceDetectedField(existing, "architectureFamily", input.architectureFamily) || changed
+    changed = replaceDetectedField(existing, "trainedContextLength", input.trainedContextLength) || changed
+    changed = replaceDetectedField(existing, "quantization", input.quantization) || changed
+    changed = replaceDetectedField(existing, "paramCount", input.paramCount) || changed
+    changed = replaceDetectedField(existing, "isMoe", input.isMoe) || changed
+    changed = replaceDetectedField(existing, "activeParams", input.activeParams) || changed
+    changed = replaceDetectedField(existing, "expertCount", input.expertCount) || changed
+    changed = replaceDetectedField(existing, "expertUsedCount", input.expertUsedCount) || changed
+    changed = replaceDetectedField(existing, "headCount", input.headCount) || changed
+    changed = replaceDetectedField(existing, "kvHeadCount", input.kvHeadCount) || changed
+    changed = replaceDetectedField(existing, "gqaRatio", input.gqaRatio) || changed
   }
 
   return changed

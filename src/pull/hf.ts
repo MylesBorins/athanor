@@ -1,5 +1,4 @@
 import * as fs from "fs"
-import * as os from "os"
 import * as path from "path"
 import type { ModelEntry } from "../types/index.js"
 import {
@@ -30,10 +29,6 @@ import {
 } from "../registry/gguf-shards.js"
 
 export { fetchRepoInfo, inferRuntimeFromRepo, listGgufFiles } from "./api.js"
-
-function expandHome(p: string): string {
-  return p.replace(/^~/, os.homedir())
-}
 
 export interface PullOptions {
   repo: string
@@ -120,6 +115,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
 
   const info = await fetchRepoInfo(opts.repo, opts.revision)
   const runtime = inferRuntimeFromRepo(info)
+    ?? (opts.file?.toLowerCase().endsWith(".gguf") ? "llama.cpp" : null)
   if (!runtime) {
     throw new Error(
       `Could not infer runtime for ${opts.repo}; specify --file <name.gguf> for llama.cpp`
@@ -127,6 +123,9 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   }
 
   let file = opts.file
+  if (file && Array.isArray(info.siblings) && !info.siblings.some(s => s.rfilename === file)) {
+    throw new Error(`File "${file}" was not found in ${opts.repo}`)
+  }
   let ggufPullPlan: ReturnType<typeof resolveGgufPullPatterns> | undefined
   if (runtime === "llama.cpp") {
     const ggufs = listGgufFiles(info) ?? []
@@ -146,8 +145,8 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
 
   const dirs = getModelDirs()
   const localDir = runtime === "mlx"
-    ? expandHome(dirs.mlx)
-    : path.join(expandHome(dirs.llama), repoToDirName(opts.repo))
+    ? dirs.mlx
+    : path.join(dirs.llama, repoToDirName(opts.repo))
 
   if (runtime === "llama.cpp") {
     validateRelativeFilePath(file!, localDir)
@@ -176,6 +175,11 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     throw new Error(`Downloaded ${opts.repo}, but could not resolve its local HF snapshot path`)
   }
   const materializedPath = resolvedPath!
+  if (!fs.existsSync(materializedPath)) {
+    throw new Error(
+      `Downloaded ${opts.repo}, but expected path does not exist on disk: ${materializedPath}`
+    )
+  }
 
   // resolvedPath for MLX points at snapshots/<hash>/ — that's where
   // config.json lives and what detectMlxCapabilities expects.

@@ -397,4 +397,87 @@ describe("buildRecommendation", () => {
     // 48B * (2/8) = 12B active, NOT 2B active
     expect(mixtralRec.explanation).toContain("~12B active params per token (48B stored)")
   })
+
+  it("estimates Q5 and FP8 parameter counts accurately instead of defaulting to FP16", () => {
+    const q5 = modelEntry({
+      sizeBytes: 6.5 * 1024 ** 3,
+      quantization: "Q5_K_M"
+    })
+    const fp16 = modelEntry({
+      sizeBytes: 6.5 * 1024 ** 3,
+      quantization: "F16"
+    })
+    // Q5 has ~3x more params for the same weight size -> higher KV/activation footprint
+    expect(estimateFootprintGiB(q5, 32768)).toBeGreaterThan(estimateFootprintGiB(fp16, 32768))
+
+    const fp8FromId = modelEntry({
+      id: "org/Model-FP8",
+      sizeBytes: 8 * 1024 ** 3
+    })
+    const fp16FromId = modelEntry({
+      id: "org/Model-F16",
+      sizeBytes: 8 * 1024 ** 3
+    })
+    expect(estimateFootprintGiB(fp8FromId, 32768)).toBeGreaterThan(estimateFootprintGiB(fp16FromId, 32768))
+  })
+
+  it("factors cacheTypeV and q5_0 into KV cache footprint", () => {
+    const f16 = modelEntry({
+      runtime: "llama.cpp",
+      sizeBytes: 8 * 1024 ** 3,
+      paramCount: 14_000_000_000
+    })
+    const vQuantOnly = modelEntry({
+      runtime: "llama.cpp",
+      sizeBytes: 8 * 1024 ** 3,
+      paramCount: 14_000_000_000,
+      formula: { runtime: "llama.cpp", llama: { cacheTypeV: "q4_0" } }
+    })
+    const kvQ5 = modelEntry({
+      runtime: "llama.cpp",
+      sizeBytes: 8 * 1024 ** 3,
+      paramCount: 14_000_000_000,
+      formula: { runtime: "llama.cpp", llama: { cacheTypeK: "q5_0", cacheTypeV: "q5_0" } }
+    })
+    expect(estimateFootprintGiB(vQuantOnly, 32768)).toBeLessThan(estimateFootprintGiB(f16, 32768))
+    expect(estimateFootprintGiB(kvQ5, 32768)).toBeLessThan(estimateFootprintGiB(f16, 32768))
+  })
+
+  it("steps down recommendedContext when large context degrades fitBand to risky", () => {
+    // 14B MHA model (~7.5 GiB) fits at 4096 on 32 GB Mac, but 32K MHA KV cache would push it into risky
+    const mhaModel = modelEntry({
+      sizeBytes: 18 * 1024 ** 3,
+      paramCount: 32_000_000_000,
+      headCount: 64,
+      kvHeadCount: 64,
+      trainedContextLength: 131072,
+      metadataSource: "gguf_header"
+    })
+    const rec = buildRecommendation(mhaModel, machineProfile(32))
+    expect(rec.fitBand).not.toBe("risky")
+    expect(rec.recommendedContext).toBeLessThan(32768)
+  })
+
+  it("checks capabilities for MTP and guards totalMemoryGiB <= 0", () => {
+    const capMtp = modelEntry({
+      id: "unsloth/Qwen4-35B-A3B",
+      slug: "qwen4-35b-a3b",
+      runtime: "llama.cpp",
+      capabilities: ["mtp"],
+      sizeBytes: 18 * 1024 ** 3
+    })
+    expect(buildRecommendation(capMtp, machineProfile(64)).explanation).toContain("Multi-Token Prediction (MTP)")
+
+    const noMtpCap = modelEntry({
+      id: "org/attempt-model",
+      slug: "attempt-model",
+      runtime: "llama.cpp",
+      capabilities: [],
+      sizeBytes: 4 * 1024 ** 3
+    })
+    expect(buildRecommendation(noMtpCap, machineProfile(32)).explanation).not.toContain("Multi-Token Prediction (MTP)")
+
+    const zeroMem = buildRecommendation(noMtpCap, machineProfile(0))
+    expect(zeroMem.fitBand).toBe("risky")
+  })
 })

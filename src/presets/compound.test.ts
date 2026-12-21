@@ -377,6 +377,57 @@ describe("compound presets", () => {
       expect(inferCompoundState(llama, {}).gpuOffload).toBe("custom")
       expect(inferCompoundState(mlx, {}).gpuOffload).toBeUndefined()
     })
+
+    it("transitions llama.cpp speculative knob cleanly across mtp, auto, off, and draft", () => {
+      const base = llamaEntry()
+
+      // mtp -> auto clears stale specType and specDraftNgl
+      const mtpPreset = applyCompoundSelection(base, "speculative", "mtp")
+      const afterMtp = { ...base, formula: mtpPreset, preset: mtpPreset }
+      expect(inferCompoundState(afterMtp, mtpPreset?.runtime === "llama.cpp" ? mtpPreset.llama : {}).speculative).toBe("mtp")
+
+      const autoPreset = applyCompoundSelection(afterMtp, "speculative", "auto")
+      expect(autoPreset?.runtime).toBe("llama.cpp")
+      if (autoPreset?.runtime !== "llama.cpp") throw new Error()
+      expect(autoPreset.llama.speculativeMode).toBe("auto")
+      expect(autoPreset.llama.specType).toBeUndefined()
+      expect(autoPreset.llama.specDraftNgl).toBeUndefined()
+      expect(inferCompoundState(base, autoPreset.llama).speculative).toBe("auto")
+
+      // mtp -> off clears stale specType and specDraftNgl
+      const offPreset = applyCompoundSelection(afterMtp, "speculative", "off")
+      expect(offPreset?.runtime).toBe("llama.cpp")
+      if (offPreset?.runtime !== "llama.cpp") throw new Error()
+      expect(offPreset.llama.speculativeMode).toBe("disabled")
+      expect(offPreset.llama.specType).toBeUndefined()
+      expect(offPreset.llama.specDraftNgl).toBeUndefined()
+      expect(inferCompoundState(base, offPreset.llama).speculative).toBe("off")
+
+      // off -> draft clears disabled speculativeMode so state reflects draft
+      const afterOff = { ...base, formula: offPreset, preset: offPreset }
+      const draftFromOff = applyCompoundSelection(afterOff, "speculative", "draft")
+      expect(draftFromOff?.runtime).toBe("llama.cpp")
+      if (draftFromOff?.runtime !== "llama.cpp") throw new Error()
+      expect(draftFromOff.llama.specType).toBe("draft")
+      expect(draftFromOff.llama.speculativeMode).toBe("auto")
+      expect(inferCompoundState(base, draftFromOff.llama).speculative).toBe("draft")
+
+      // mtp -> draft replaces enabled speculativeMode and draft-mtp specType
+      const draftFromMtp = applyCompoundSelection(afterMtp, "speculative", "draft")
+      expect(draftFromMtp?.runtime).toBe("llama.cpp")
+      if (draftFromMtp?.runtime !== "llama.cpp") throw new Error()
+      expect(draftFromMtp.llama.specType).toBe("draft")
+      expect(draftFromMtp.llama.speculativeMode).toBe("auto")
+      expect(inferCompoundState(base, draftFromMtp.llama).speculative).toBe("draft")
+    })
+
+    it("only exposes supported speculative options for MLX vs llama.cpp", () => {
+      const mlxSpec = COMPOUND_KNOBS.find(k => k.id === "speculative" && k.runtimes.includes("mlx"))
+      expect(mlxSpec?.options.map(o => o.key)).toEqual(["off", "draft"])
+
+      const llamaSpec = COMPOUND_KNOBS.find(k => k.id === "speculative" && k.runtimes.includes("llama.cpp"))
+      expect(llamaSpec?.options.map(o => o.key)).toEqual(["off", "auto", "mtp", "draft"])
+    })
   })
 })
 

@@ -52,27 +52,47 @@ type Model = DiscoveredModel
  * mlx_lm.server --model expects.
  */
 function resolveSnapshotDir(modelDir: string): string | null {
+  const snapshotsDir = path.join(modelDir, "snapshots")
+  const resolvedSnapshotsDir = path.resolve(snapshotsDir)
+
   // Prefer the ref pointed to by refs/main
   const refsMain = path.join(modelDir, "refs", "main")
-  if (fs.existsSync(refsMain)) {
-    const hash = fs.readFileSync(refsMain, "utf8").trim()
-    const candidate = path.join(modelDir, "snapshots", hash)
-    if (fs.existsSync(candidate)) return candidate
-  }
+  try {
+    if (fs.existsSync(refsMain)) {
+      const hash = fs.readFileSync(refsMain, "utf8").trim()
+      if (hash.length > 0) {
+        const candidate = path.resolve(snapshotsDir, hash)
+        const rel = path.relative(resolvedSnapshotsDir, candidate)
+        if (rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+            return candidate
+          }
+        }
+      }
+    }
+  } catch { /* unreadable refs/main or snapshot, fall back */ }
 
   // Fall back to the most-recently-modified snapshot directory
-  const snapshotsDir = path.join(modelDir, "snapshots")
   if (!fs.existsSync(snapshotsDir)) return null
 
-  const entries = fs.readdirSync(snapshotsDir, { withFileTypes: true })
-    .filter(e => e.isDirectory())
-    .map(e => {
-      const p = path.join(snapshotsDir, e.name)
-      return { p, mtime: fs.statSync(p).mtimeMs }
-    })
-    .sort((a, b) => b.mtime - a.mtime)
+  try {
+    const entries = fs.readdirSync(snapshotsDir, { withFileTypes: true })
+      .filter(e => e.isDirectory())
+      .map(e => {
+        const p = path.join(snapshotsDir, e.name)
+        try {
+          return { p, mtime: fs.statSync(p).mtimeMs }
+        } catch {
+          return null
+        }
+      })
+      .filter((e): e is { p: string; mtime: number } => e !== null)
+      .sort((a, b) => b.mtime - a.mtime)
 
-  return entries[0]?.p ?? null
+    return entries[0]?.p ?? null
+  } catch {
+    return null
+  }
 }
 
 function isMlxSnapshot(snapshotDir: string): boolean {
@@ -98,8 +118,9 @@ function isMlxSnapshot(snapshotDir: string): boolean {
 export function detectMlxCapabilities(snapshotDir: string): MlxCapability[] {
   try {
     const raw = fs.readFileSync(path.join(snapshotDir, "config.json"), "utf8")
-    const cfg = JSON.parse(raw) as Record<string, unknown>
-    if (cfg && typeof cfg === "object" && "vision_config" in cfg) return ["vlm"]
+    const cfg = JSON.parse(raw) as unknown
+    if (!isRecord(cfg)) return []
+    if (isRecord(cfg.vision_config)) return ["vlm"]
     const modelType = typeof cfg.model_type === "string" ? cfg.model_type : ""
     if (VLM_MODEL_TYPES.has(modelType)) return ["vlm"]
     const arches = Array.isArray(cfg.architectures) ? cfg.architectures : []
@@ -806,7 +827,10 @@ function scanMlxModels(baseDir: string): Model[] {
       if (!parsed) continue
 
       const modelDir = path.join(baseDir, entry.name)
-      const snapshotDir = resolveSnapshotDir(modelDir)
+      let snapshotDir: string | null = null
+      try {
+        snapshotDir = resolveSnapshotDir(modelDir)
+      } catch { continue }
       if (!snapshotDir || !isMlxSnapshot(snapshotDir)) continue
 
       const repo = `${parsed.org}/${parsed.repo}`
@@ -993,7 +1017,10 @@ function scanHFCacheGgufModels(hubDir: string): Model[] {
       if (!parsed) continue
 
       const modelDir = path.join(hubDir, entry.name)
-      const snapshotDir = resolveSnapshotDir(modelDir)
+      let snapshotDir: string | null = null
+      try {
+        snapshotDir = resolveSnapshotDir(modelDir)
+      } catch { continue }
       if (!snapshotDir) continue
 
       try {

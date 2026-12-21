@@ -61,6 +61,17 @@ describe("readHfToken and hfHeaders", () => {
     expect(readHfToken()).toBeUndefined()
   })
 
+  it("falls back to HUGGING_FACE_HUB_TOKEN and token file when HF_TOKEN is whitespace-only", () => {
+    process.env.HF_TOKEN = "   "
+    process.env.HUGGING_FACE_HUB_TOKEN = "  hf_fallback_hub  "
+    expect(readHfToken()).toBe("hf_fallback_hub")
+
+    _resetTokenCache()
+    process.env.HUGGING_FACE_HUB_TOKEN = "  "
+    fs.writeFileSync(tokenFile, "hf_fallback_file\n", "utf8")
+    expect(readHfToken()).toBe("hf_fallback_file")
+  })
+
   it("reads token from HF_HOME/token when env vars are missing", () => {
     fs.writeFileSync(tokenFile, "  hf_file_token_789  \n", "utf8")
 

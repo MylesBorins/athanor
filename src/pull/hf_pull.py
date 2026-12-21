@@ -9,6 +9,7 @@
 # Stdout is reserved for NDJSON. Any free-form output from
 # huggingface_hub goes to stderr and the parent surfaces it as log
 # lines. Exit 0 on success, 1 on download error, 2 on import error.
+import glob
 import json
 import math
 import os
@@ -139,7 +140,9 @@ def main():
     # code path for hf_hub_download and keeps the tqdm_class wiring
     # uniform.
     if one_file and not allow_patterns:
-        allow_patterns = [one_file]
+        allow_patterns = [glob.escape(one_file)]
+    elif allow_patterns:
+        allow_patterns = [glob.escape(p) for p in allow_patterns]
 
     try:
         emit(type="resolving", repo=repo, revision=revision)

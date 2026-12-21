@@ -5,6 +5,7 @@ import type {
   RuntimePreset,
   RuntimeType
 } from "../types/index.js"
+import { parsePromptCacheBytes } from "../config/promptCacheBytes.js"
 
 export interface KeySpec {
   runtime: RuntimeType
@@ -15,20 +16,58 @@ export interface KeySpec {
   help: string
 }
 
-function num(raw: string): number {
-  const n = Number(raw)
+function parseFiniteNumber(raw: string): number {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) throw new Error(`expected a number, got "${raw}"`)
+  const n = Number(trimmed)
   if (!Number.isFinite(n)) throw new Error(`expected a number, got "${raw}"`)
   return n
 }
 
-function float(raw: string): number {
-  const n = Number(raw)
-  if (!Number.isFinite(n)) throw new Error(`expected a number, got "${raw}"`)
+function positiveInt(raw: string): number {
+  const n = parseFiniteNumber(raw)
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`expected a positive integer, got "${raw}"`)
   return n
 }
 
-function str(raw: string): string {
-  return raw
+function nonNegativeInt(raw: string): number {
+  const n = parseFiniteNumber(raw)
+  if (!Number.isInteger(n) || n < 0) throw new Error(`expected a non-negative integer, got "${raw}"`)
+  return n
+}
+
+function intMin(min: number): (raw: string) => number {
+  return (raw: string) => {
+    const n = parseFiniteNumber(raw)
+    if (!Number.isInteger(n) || n < min) throw new Error(`expected an integer >= ${min}, got "${raw}"`)
+    return n
+  }
+}
+
+function nonNegativeFloat(raw: string): number {
+  const n = parseFiniteNumber(raw)
+  if (n < 0) throw new Error(`expected a non-negative number, got "${raw}"`)
+  return n
+}
+
+function kvBitsParser(raw: string): number {
+  const n = nonNegativeInt(raw)
+  if (n !== 0 && n !== 4 && n !== 8) {
+    throw new Error(`expected 0, 4, or 8, got "${raw}"`)
+  }
+  return n
+}
+
+function promptCacheBytesParser(raw: string): number {
+  const parsed = parsePromptCacheBytes(raw)
+  if (parsed === undefined) throw new Error(`expected a non-negative byte count or unit string, got "${raw}"`)
+  return parsed
+}
+
+function nonEmptyStr(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) throw new Error("expected a non-empty value")
+  return trimmed
 }
 
 const VALID_CACHE_TYPES = new Set(["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"])
@@ -71,125 +110,119 @@ function flashAttn(raw: string): string {
 const KEYS: KeySpec[] = [
   { runtime: "mlx", jsonName: "prefillStepSize", type: "number",
     aliases: ["prefillStepSize", "prefill-step-size"],
-    parse: num, help: "mlx: prefill step size" },
+    parse: positiveInt, help: "mlx: prefill step size" },
   { runtime: "mlx", jsonName: "promptCacheSize", type: "number",
     aliases: ["promptCacheSize", "prompt-cache-size"],
-    parse: num, help: "mlx: prompt cache size (tokens)" },
+    parse: positiveInt, help: "mlx: prompt cache size (tokens)" },
   { runtime: "mlx", jsonName: "contextWindow", type: "number",
     aliases: ["contextWindow", "context-window"],
-    parse: num, help: "mlx: advertised context window for pi-agent (tokens); not passed to mlx_lm.server" },
+    parse: positiveInt, help: "mlx: advertised context window for pi-agent (tokens); not passed to mlx_lm.server" },
   { runtime: "mlx", jsonName: "maxTokens", type: "number",
     aliases: ["maxTokens", "max-tokens"],
-    parse: num, help: "mlx: per-response output token cap passed as --max-tokens (mlx_lm.server default: 512)" },
+    parse: positiveInt, help: "mlx: per-response output token cap passed as --max-tokens (mlx_lm.server default: 512)" },
   { runtime: "mlx", jsonName: "decodeConcurrency", type: "number",
     aliases: ["decodeConcurrency", "decode-concurrency"],
-    parse: num, help: "mlx: parallel decode slots" },
+    parse: positiveInt, help: "mlx: parallel decode slots" },
   { runtime: "mlx", jsonName: "promptCacheBytes", type: "number",
     aliases: ["promptCacheBytes", "prompt-cache-bytes"],
-    parse: num, help: "mlx: prompt cache memory cap (bytes). Prefer config parsing for gb/mb units" },
+    parse: promptCacheBytesParser, help: "mlx: prompt cache memory cap (bytes or unit string like 8gb, 512mb)" },
   { runtime: "mlx", jsonName: "temp", type: "number",
     aliases: ["temp", "temperature"],
-    parse: float, help: "mlx: sampling temperature (0 = greedy, default 0)" },
+    parse: nonNegativeFloat, help: "mlx: sampling temperature (0 = greedy, default 0)" },
   { runtime: "mlx", jsonName: "topP", type: "number",
     aliases: ["topP", "top-p"],
-    parse: float, help: "mlx: nucleus sampling threshold (default 1; omitting 1.0 is harmless since it matches mlx-lm's default)" },
+    parse: nonNegativeFloat, help: "mlx: nucleus sampling threshold (default 1; omitting 1.0 is harmless since it matches mlx-lm's default)" },
   { runtime: "mlx", jsonName: "topK", type: "number",
     aliases: ["topK", "top-k"],
-    parse: num, help: "mlx: top-k sampling (0 = disabled, default 0)" },
+    parse: nonNegativeInt, help: "mlx: top-k sampling (0 = disabled, default 0)" },
   { runtime: "mlx", jsonName: "minP", type: "number",
     aliases: ["minP", "min-p"],
-    parse: float, help: "mlx: minimum probability for top-p sampling (default 0)" },
+    parse: nonNegativeFloat, help: "mlx: minimum probability for top-p sampling (default 0)" },
   { runtime: "mlx", jsonName: "promptConcurrency", type: "number",
     aliases: ["promptConcurrency", "prompt-concurrency"],
-    parse: num, help: "mlx: parallel prompt prefill slots (default 8)" },
+    parse: positiveInt, help: "mlx: parallel prompt prefill slots (default 8)" },
   { runtime: "mlx", jsonName: "kvBits", type: "number",
     aliases: ["kvBits", "kv-bits"],
-    parse: num, help: "mlx: KV cache quantization bit-width (8 or 4; 0 = unquantized)" },
+    parse: kvBitsParser, help: "mlx: KV cache quantization bit-width (8 or 4; 0 = unquantized)" },
   { runtime: "mlx", jsonName: "draftModel", type: "string",
     aliases: ["draftModel", "draft-model", "specDraftModel", "spec-draft-model"],
-    parse: str, help: "mlx: path or HF repo of draft model for speculative decoding" },
+    parse: nonEmptyStr, help: "mlx: path or HF repo of draft model for speculative decoding" },
   { runtime: "mlx", jsonName: "repeatPenalty", type: "number",
     aliases: ["repeatPenalty", "repeat-penalty", "repetitionPenalty", "repetition-penalty"],
-    parse: float, help: "mlx: penalty for repeating token sequences (1.0 = disabled)" },
+    parse: nonNegativeFloat, help: "mlx: penalty for repeating token sequences (1.0 = disabled)" },
   { runtime: "mlx", jsonName: "presencePenalty", type: "number",
     aliases: ["presencePenalty", "presence-penalty"],
-    parse: float, help: "mlx: presence penalty (0.0 = disabled)" },
+    parse: nonNegativeFloat, help: "mlx: presence penalty (0.0 = disabled)" },
   { runtime: "mlx", jsonName: "frequencyPenalty", type: "number",
     aliases: ["frequencyPenalty", "frequency-penalty"],
-    parse: float, help: "mlx: frequency penalty (0.0 = disabled)" },
+    parse: nonNegativeFloat, help: "mlx: frequency penalty (0.0 = disabled)" },
   { runtime: "mlx", jsonName: "reasoningEffort", type: "string",
     aliases: ["reasoningEffort", "reasoning-effort", "reasoning_effort", "effort"],
-    parse: str, help: "mlx: reasoning effort for models with reasoning templates (e.g. low, medium, xhigh)" },
+    parse: nonEmptyStr, help: "mlx: reasoning effort for models with reasoning templates (e.g. low, medium, xhigh)" },
 
   { runtime: "llama.cpp", jsonName: "ctxSize", type: "number",
     aliases: ["ctxSize", "ctx-size", "n-ctx"],
-    parse: num, help: "llama: context window (tokens)" },
+    parse: nonNegativeInt, help: "llama: context window (tokens)" },
   { runtime: "llama.cpp", jsonName: "nGpuLayers", type: "number",
     aliases: ["nGpuLayers", "n-gpu-layers", "ngl"],
-    parse: num, help: "llama: layers offloaded to GPU (999 = all)" },
+    parse: nonNegativeInt, help: "llama: layers offloaded to GPU (999 = all)" },
   { runtime: "llama.cpp", jsonName: "temp", type: "number",
     aliases: ["temp", "temperature"],
-    parse: float, help: "llama: sampling temperature" },
+    parse: nonNegativeFloat, help: "llama: sampling temperature" },
   { runtime: "llama.cpp", jsonName: "topP", type: "number",
     aliases: ["topP", "top-p"],
-    parse: float, help: "llama: nucleus sampling threshold" },
+    parse: nonNegativeFloat, help: "llama: nucleus sampling threshold" },
   { runtime: "llama.cpp", jsonName: "topK", type: "number",
     aliases: ["topK", "top-k"],
-    parse: num, help: "llama: top-k sampling (0 = disabled)" },
+    parse: nonNegativeInt, help: "llama: top-k sampling (0 = disabled)" },
   { runtime: "llama.cpp", jsonName: "minP", type: "number",
     aliases: ["minP", "min-p"],
-    parse: float, help: "llama: minimum probability threshold" },
+    parse: nonNegativeFloat, help: "llama: minimum probability threshold" },
   { runtime: "llama.cpp", jsonName: "presencePenalty", type: "number",
     aliases: ["presencePenalty", "presence-penalty"],
-    parse: float, help: "llama: presence penalty (0.0 = disabled)" },
+    parse: nonNegativeFloat, help: "llama: presence penalty (0.0 = disabled)" },
   { runtime: "llama.cpp", jsonName: "repeatPenalty", type: "number",
     aliases: ["repeatPenalty", "repeat-penalty", "repetition-penalty", "repetitionPenalty"],
-    parse: float, help: "llama: penalty for repeating token sequences (1.0 = disabled)" },
+    parse: nonNegativeFloat, help: "llama: penalty for repeating token sequences (1.0 = disabled)" },
   { runtime: "llama.cpp", jsonName: "frequencyPenalty", type: "number",
     aliases: ["frequencyPenalty", "frequency-penalty"],
-    parse: float, help: "llama: frequency penalty (0.0 = disabled)" },
+    parse: nonNegativeFloat, help: "llama: frequency penalty (0.0 = disabled)" },
   { runtime: "llama.cpp", jsonName: "batchSize", type: "number",
     aliases: ["batchSize", "batch-size"],
-    parse: num, help: "llama: prompt batch size" },
+    parse: positiveInt, help: "llama: prompt batch size" },
   { runtime: "llama.cpp", jsonName: "ubatchSize", type: "number",
     aliases: ["ubatchSize", "ubatch-size"],
-    parse: num, help: "llama: physical micro-batch size" },
+    parse: positiveInt, help: "llama: physical micro-batch size" },
   { runtime: "llama.cpp", jsonName: "parallel", type: "number",
     aliases: ["parallel", "n-parallel"],
-    parse: num, help: "llama: parallel decoding slots" },
+    parse: positiveInt, help: "llama: parallel decoding slots" },
   { runtime: "llama.cpp", jsonName: "repeatLastN", type: "number",
     aliases: ["repeatLastN", "repeat-last-n"],
-    parse: num, help: "llama: last n tokens to consider for repeat penalty (64 = default, 0 = disabled, -1 = context size)" },
+    parse: intMin(-1), help: "llama: last n tokens to consider for repeat penalty (64 = default, 0 = disabled, -1 = context size)" },
   { runtime: "llama.cpp", jsonName: "specType", type: "string",
     aliases: ["specType", "spec-type"],
-    parse: str, help: "llama: type of speculative decoding (e.g. draft-mtp, draft-simple, ngram-simple)" },
+    parse: nonEmptyStr, help: "llama: type of speculative decoding (e.g. draft-mtp, draft-simple, ngram-simple)" },
   { runtime: "llama.cpp", jsonName: "specDraftNMax", type: "number",
     aliases: ["specDraftNMax", "spec-draft-n-max"],
-    parse: num, help: "llama: maximum draft tokens to predict" },
+    parse: positiveInt, help: "llama: maximum draft tokens to predict" },
   { runtime: "llama.cpp", jsonName: "specDraftNMin", type: "number",
     aliases: ["specDraftNMin", "spec-draft-n-min"],
-    parse: num, help: "llama: minimum draft tokens to predict" },
+    parse: positiveInt, help: "llama: minimum draft tokens to predict" },
   { runtime: "llama.cpp", jsonName: "specDraftPSplit", type: "number",
     aliases: ["specDraftPSplit", "spec-draft-p-split"],
-    parse: float, help: "llama: speculative decoding split probability" },
+    parse: nonNegativeFloat, help: "llama: speculative decoding split probability" },
   { runtime: "llama.cpp", jsonName: "specDraftPMin", type: "number",
     aliases: ["specDraftPMin", "spec-draft-p-min"],
-    parse: float, help: "llama: minimum speculative decoding probability" },
+    parse: nonNegativeFloat, help: "llama: minimum speculative decoding probability" },
   { runtime: "llama.cpp", jsonName: "specDraftModel", type: "string",
     aliases: ["specDraftModel", "spec-draft-model"],
-    parse: str, help: "llama: path/repo/file of draft model for speculative decoding" },
+    parse: nonEmptyStr, help: "llama: path/repo/file of draft model for speculative decoding" },
   { runtime: "llama.cpp", jsonName: "specDraftNgl", type: "number",
     aliases: ["specDraftNgl", "spec-draft-ngl", "ngl-draft"],
-    parse: num, help: "llama: layers offloaded to GPU for draft model" },
+    parse: nonNegativeInt, help: "llama: layers offloaded to GPU for draft model" },
   { runtime: "llama.cpp", jsonName: "speculativeMode", type: "string",
     aliases: ["speculativeMode", "speculative-mode"],
-    parse: (raw: string) => {
-      const val = raw.toLowerCase().trim()
-      if (val !== "auto" && val !== "enabled" && val !== "disabled") {
-        throw new Error("expected auto, enabled, or disabled")
-      }
-      return val
-    }, help: "llama: speculative decoding mode (auto, enabled, disabled)" },
+    parse: triStateMode, help: "llama: speculative decoding mode (auto, enabled, disabled)" },
   { runtime: "llama.cpp", jsonName: "cacheTypeK", type: "string",
     aliases: ["cacheTypeK", "cache-type-k", "ctk"],
     parse: cacheType, help: "llama: KV cache key data type (f16, q8_0, q4_0, etc.)" },
@@ -198,7 +231,7 @@ const KEYS: KeySpec[] = [
     parse: cacheType, help: "llama: KV cache value data type (f16, q8_0, q4_0, etc.)" },
   { runtime: "llama.cpp", jsonName: "cacheRam", type: "number",
     aliases: ["cacheRam", "cache-ram", "cram"],
-    parse: num, help: "llama: maximum prompt cache size in MiB (default: 8192, 0 = disabled, -1 = unlimited)" },
+    parse: intMin(-1), help: "llama: maximum prompt cache size in MiB (default: 8192, 0 = disabled, -1 = unlimited)" },
   { runtime: "llama.cpp", jsonName: "flashAttn", type: "string",
     aliases: ["flashAttn", "flash-attn", "fa"],
     parse: flashAttn, help: "llama: Flash Attention use (on, off, auto)" },
@@ -210,13 +243,13 @@ const KEYS: KeySpec[] = [
     parse: lazyMode, help: "llama: lazy tensor reading for Engram/PLE tables (on, off, auto)" },
   { runtime: "llama.cpp", jsonName: "overrideTensor", type: "string",
     aliases: ["overrideTensor", "override-tensor", "ot"],
-    parse: str, help: "llama: tensor buffer override pattern (e.g. per_layer_token_embd=CPU)" },
+    parse: nonEmptyStr, help: "llama: tensor buffer override pattern (e.g. per_layer_token_embd=CPU)" },
   { runtime: "llama.cpp", jsonName: "pleFile", type: "string",
     aliases: ["pleFile", "ple-file", "ple"],
-    parse: str, help: "llama: path to external Per-Layer Embedding / Engram GGUF file" },
+    parse: nonEmptyStr, help: "llama: path to external Per-Layer Embedding / Engram GGUF file" },
   { runtime: "llama.cpp", jsonName: "mmproj", type: "string",
     aliases: ["mmproj", "mmproj-file"],
-    parse: str, help: "llama: multimodal projector path, 'auto' (use detected sibling), or 'off'" },
+    parse: nonEmptyStr, help: "llama: multimodal projector path, 'auto' (use detected sibling), or 'off'" },
   { runtime: "llama.cpp", jsonName: "engramOffload", type: "string",
     aliases: ["engramOffload", "engram-offload"],
     parse: triStateMode, help: "llama: Engram/PLE SSD mmap offload mode (auto, enabled, disabled)" },
@@ -228,7 +261,7 @@ const KEYS: KeySpec[] = [
     parse: cacheType, help: "llama: KV cache value data type for draft model" },
   { runtime: "llama.cpp", jsonName: "reasoningEffort", type: "string",
     aliases: ["reasoningEffort", "reasoning-effort", "reasoning_effort", "effort"],
-    parse: str, help: "llama: reasoning effort for models with reasoning templates (e.g. low, medium, xhigh)" }
+    parse: nonEmptyStr, help: "llama: reasoning effort for models with reasoning templates (e.g. low, medium, xhigh)" }
 ]
 
 export function listKeys(runtime: RuntimeType): KeySpec[] {
