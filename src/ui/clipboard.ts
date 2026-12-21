@@ -1,32 +1,39 @@
-import { execSync } from "child_process"
+import { execFileSync } from "child_process"
 import type { ModelEntry } from "../types/index.js"
 import { listKeys } from "../presets/edit.js"
+
+const EXEC_OPTS = { timeout: 2000, stdio: ["pipe", "ignore", "ignore"] as ["pipe", "ignore", "ignore"] }
 
 export function copyToClipboard(text: string): boolean {
   try {
     if (process.platform === "darwin") {
-      execSync("pbcopy", { input: text, timeout: 2000 })
+      execFileSync("pbcopy", [], { ...EXEC_OPTS, input: text })
       return true
     }
     if (process.platform === "win32") {
-      execSync("clip", { input: text, timeout: 2000 })
+      execFileSync("clip", [], { ...EXEC_OPTS, input: text })
       return true
     }
     try {
-      execSync("wl-copy", { input: text, timeout: 2000 })
+      execFileSync("wl-copy", [], { ...EXEC_OPTS, input: text })
       return true
     } catch {
       try {
-        execSync("xclip -selection clipboard", { input: text, timeout: 2000 })
+        execFileSync("xclip", ["-selection", "clipboard"], { ...EXEC_OPTS, input: text })
         return true
       } catch {
-        execSync("xsel -b", { input: text, timeout: 2000 })
+        execFileSync("xsel", ["-b"], { ...EXEC_OPTS, input: text })
         return true
       }
     }
   } catch {
     return false
   }
+}
+
+function shellQuote(token: string): string {
+  if (/^[a-zA-Z0-9._/:=@+-]+$/.test(token)) return token
+  return `'${token.replace(/'/g, "'\\''")}'`
 }
 
 export function formatPresetCopyText(
@@ -69,12 +76,12 @@ export function formatPresetCopyText(
       if (val === undefined) continue
       const spec = specs.find(s => s.jsonName === jsonName)
       const keyName = spec ? (spec.aliases.find(a => a.includes("-")) ?? spec.aliases[0]!) : jsonName
-      setTokens.push(`${keyName}=${val}`)
+      setTokens.push(shellQuote(`${keyName}=${val}`))
     }
     if (setTokens.length > 0) {
       lines.push(``)
       lines.push(`Recreate Formula:`)
-      lines.push(`  athanor formula ${entry.slug} set ${setTokens.join(" ")}`)
+      lines.push(`  athanor formula ${shellQuote(entry.slug)} set ${setTokens.join(" ")}`)
     }
   }
 

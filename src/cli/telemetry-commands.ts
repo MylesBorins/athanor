@@ -202,6 +202,7 @@ function cmdTelemetryShow(idOrSlug: string): void {
 
   let totalDuration = 0
   let totalCtxSize = 0
+  let ctxSizeCount = 0
   let totalCtxUtil = 0
   let ctxUtilCount = 0
 
@@ -231,6 +232,7 @@ function cmdTelemetryShow(idOrSlug: string): void {
     totalGenTps += r.generationThroughput
     if (r.contextSize) {
       totalCtxSize += r.contextSize
+      ctxSizeCount++
     }
     if (r.contextUtilization !== undefined) {
       totalCtxUtil += r.contextUtilization
@@ -269,7 +271,7 @@ function cmdTelemetryShow(idOrSlug: string): void {
   console.log(`  ${dim("Time to First Token (TTFT)")} ${style.cyan(avgTtft)}`)
   console.log(`  ${dim("Total Request Duration")}     ${avgDur}`)
   console.log(`  ${dim("Prompt / Generated Tokens")} ${avgPromptTokens} / ${avgGenTokens}`)
-  console.log(`  ${dim("Context Window Size")}       ${totalCtxSize > 0 ? Math.round(totalCtxSize / avgRuns) : "—"}`)
+  console.log(`  ${dim("Context Window Size")}       ${ctxSizeCount > 0 ? Math.round(totalCtxSize / ctxSizeCount) : "—"}`)
   console.log(`  ${dim("Context Utilization")}       ${avgCtxUtil}`)
   console.log(`  ${dim("Process Memory (Avg/Peak)")} ${avgMem} / ${peakMem}`)
   console.log("")

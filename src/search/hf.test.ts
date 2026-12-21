@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { groupByRuntime, searchModels, searchModelsPage } from "./hf.js"
+import { groupByRuntime, searchModels, searchModelsPage, sortByKey } from "./hf.js"
 
 function mockFetch(bodyFor: (url: string) => unknown): void {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -145,6 +145,27 @@ describe("searchModels", () => {
     await searchModels({ filter: "mlx", sort: "trending" })
     expect(calls[0]).toContain("sort=trendingScore")
     expect(calls[0]).toContain("direction=-1")
+  })
+
+  it("does not pre-sort by size when sort='fit' so smaller popular models are not dropped before sortByFit", async () => {
+    mockFetch(() => [
+      { id: "mlx-community/small-popular", tags: ["mlx"], downloads: 10_000, gguf: { totalFileSize: 4_000_000_000 } },
+      { id: "mlx-community/med-popular", tags: ["mlx"], downloads: 5_000, gguf: { totalFileSize: 12_000_000_000 } },
+      { id: "mlx-community/huge-unpopular", tags: ["mlx"], downloads: 10, gguf: { totalFileSize: 90_000_000_000 } }
+    ])
+    const r = await searchModels({ filter: "mlx", sort: "fit", limit: 2 })
+    expect(r.map(x => x.id)).toEqual(["mlx-community/small-popular", "mlx-community/med-popular"])
+  })
+
+  it("handles invalid lastModified dates in sortByKey('modified') without NaN corruption", () => {
+    const sorted = sortByKey("modified", [
+      { id: "invalid", tags: ["mlx"], lastModified: "not-a-date" },
+      { id: "older", tags: ["mlx"], lastModified: "2025-01-01T00:00:00.000Z" },
+      { id: "missing", tags: ["mlx"] },
+      { id: "newer", tags: ["mlx"], lastModified: "2026-01-01T00:00:00.000Z" }
+    ])
+    expect(sorted.slice(0, 2).map(x => x.id)).toEqual(["newer", "older"])
+    expect(new Set(sorted.slice(2).map(x => x.id))).toEqual(new Set(["invalid", "missing"]))
   })
 
   it("maps sort='size' to a server-side downloads sort and re-orders client-side desc", async () => {

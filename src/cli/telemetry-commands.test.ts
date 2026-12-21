@@ -217,5 +217,24 @@ describe("cmdTelemetry", () => {
       expect(output).not.toContain("Runtime-Specific Insights")
       expect(output).not.toContain("Performance by Preset")
     })
+
+    it("averages Context Window Size only across runs that recorded contextSize", async () => {
+      saveTelemetryRecord(makeRecord({
+        id: "ctx-1",
+        slug: "ctx-model",
+        modelId: "org/ctx-model",
+        contextSize: 32768
+      }))
+      saveTelemetryRecord(makeRecord({
+        id: "ctx-2",
+        slug: "ctx-model",
+        modelId: "org/ctx-model",
+        contextSize: undefined
+      }))
+
+      await cmdTelemetry(["ctx-model"])
+      const output = logCalls.join("\n")
+      expect(output).toContain("Context Window Size       32768")
+    })
   })
 })

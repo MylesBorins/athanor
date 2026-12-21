@@ -7,6 +7,7 @@
 
 import { getModel } from "../registry/index.js"
 import { mergedConfigFor, runtimeModelId } from "../adapters/index.js"
+import { resolveMmprojPath } from "../adapters/llama.js"
 import { style } from "./style.js"
 import { head, dim } from "./shared.js"
 import { loadConfig } from "../config/index.js"
@@ -36,6 +37,8 @@ export function cmdSnippet(idOrSlug: string): void {
 
   const url = `http://127.0.0.1:${port}/v1`
   const routerUrl = `http://${routerHost}:${routerPort}/v1`
+  const modelIdJson = JSON.stringify(modelId)
+  const bashModelIdJson = modelIdJson.replace(/'/g, "'\\''")
 
   head(`integration snippets: ${slug}`)
   console.log()
@@ -47,7 +50,7 @@ export function cmdSnippet(idOrSlug: string): void {
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer athanor" \\
   -d '{
-    "model": "${modelId}",
+    "model": ${bashModelIdJson},
     "messages": [{"role": "user", "content": "Hello!"}],
     "stream": true
   }'`)
@@ -60,12 +63,12 @@ export function cmdSnippet(idOrSlug: string): void {
   console.log(`from openai import OpenAI
 
 client = OpenAI(
-    base_url="${url}",
+    base_url=${JSON.stringify(url)},
     api_key="athanor"
 )
 
 response = client.chat.completions.create(
-    model="${modelId}",
+    model=${modelIdJson},
     messages=[{"role": "user", "content": "Hello!"}],
     stream=True
 )
@@ -80,13 +83,18 @@ print()`)
   // 3. pi-agent
   head("pi-agent custom provider block")
   console.log(style.gray("--------------------------------------------------------------------------------"))
-  
+
+  const supportsReasoningEffort = runtime === "mlx" ? false : Boolean(entry.reasoningEffort)
   const compat: Record<string, unknown> = {
-    supportsReasoningEffort: false
+    supportsReasoningEffort
   }
   if (runtime === "mlx") {
     compat.supportsDeveloperRole = false
   }
+
+  const hasImageInput = (runtime === "mlx" && entry.mlxFlavor === "vlm") ||
+    (runtime === "llama.cpp" && Boolean(resolveMmprojPath(entry, merged as LlamaConfig)))
+  const input: Array<"text" | "image"> = hasImageInput ? ["text", "image"] : ["text"]
 
   const piConfig = {
     providers: {
@@ -99,7 +107,7 @@ print()`)
           {
             id: modelId,
             name: `[${runtime === "mlx" && entry.mlxFlavor === "vlm" ? "mlx-vlm" : runtime}] ${slug}`,
-            input: ["text"],
+            input,
             contextWindow: contextWindow
           }
         ]

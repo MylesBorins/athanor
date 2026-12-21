@@ -1,5 +1,6 @@
-import { useCallback } from "react"
+import { useCallback, useRef } from "react"
 import { listModels } from "../registry/index.js"
+import { sortModelsByRunningThenSlug } from "../registry/sort.js"
 import { loadPersistedInstances, pidAlive } from "../supervisor/state.js"
 import {
   deleteModelFromDisk,
@@ -37,11 +38,18 @@ function liveInstances(): ActiveInstance[] {
   return loadPersistedInstances().filter(inst => pidAlive(inst.pid)).map(inst => ({ ...inst, status: "running" }))
 }
 
+function sortedModels(): ModelEntry[] {
+  return sortModelsByRunningThenSlug(listModels(), liveInstances())
+}
+
 export function useModelActions(deps: ModelActionDeps): ModelActions {
   const { selected, instMap, setMessage, setInstances, setModels } = deps
+  const busyIdsRef = useRef<Set<string>>(new Set())
 
   const toggleStartStop = useCallback(async () => {
     if (!selected) return
+    if (busyIdsRef.current.has(selected.id)) return
+    busyIdsRef.current.add(selected.id)
     const inst = instMap.get(selected.id)
     try {
       if (inst) {
@@ -57,11 +65,15 @@ export function useModelActions(deps: ModelActionDeps): ModelActions {
       setInstances(liveInstances())
     } catch (err) {
       setMessage(`error: ${errMsg(err)}`)
+    } finally {
+      busyIdsRef.current.delete(selected.id)
     }
   }, [selected, instMap, setMessage, setInstances])
 
   const restart = useCallback(async () => {
     if (!selected) return
+    if (busyIdsRef.current.has(selected.id)) return
+    busyIdsRef.current.add(selected.id)
     try {
       setMessage(`restarting ${selected.slug}…`)
       const res = await restartModel(selected.id, { confirm: true })
@@ -70,15 +82,21 @@ export function useModelActions(deps: ModelActionDeps): ModelActions {
       setMessage(`${selected.slug} ready on :${res.instance.port}`)
     } catch (err) {
       setMessage(`error: ${errMsg(err)}`)
+    } finally {
+      busyIdsRef.current.delete(selected.id)
     }
   }, [selected, setInstances, setMessage])
 
   const toggleExpose = useCallback(() => {
     if (!selected) return
     const next = !selected.publish
-    setPublished(selected.id, next)
-    setModels(listModels())
-    setMessage(`${selected.slug} ${next ? "exposed" : "hidden"}`)
+    try {
+      setPublished(selected.id, next)
+      setModels(sortedModels())
+      setMessage(`${selected.slug} ${next ? "exposed" : "hidden"}`)
+    } catch (err) {
+      setMessage(`error: ${errMsg(err)}`)
+    }
   }, [selected, setModels, setMessage])
 
   const deleteEntry = useCallback((target?: ModelEntry) => {
@@ -87,25 +105,37 @@ export function useModelActions(deps: ModelActionDeps): ModelActions {
     if (instMap.get(entry.id)) { setMessage("stop it first before deleting"); return }
     try {
       deleteModelFromDisk(entry.id)
-      setModels(listModels())
+      setModels(sortedModels())
       setMessage(`deleted ${entry.slug} from disk`)
     } catch (err) {
-      setModels(listModels())
+      setModels(sortedModels())
       setMessage(`error: ${errMsg(err)}`)
     }
   }, [selected, instMap, setModels, setMessage])
 
   const rescan = useCallback(() => {
-    const rep = scanModelsAndReport()
-    setModels(listModels())
-    setMessage(`scan: +${rep.added.length} new`)
+    try {
+      const rep = scanModelsAndReport()
+      setModels(sortedModels())
+      setMessage(`scan: +${rep.added.length} new`)
+    } catch (err) {
+      setMessage(`error: ${errMsg(err)}`)
+    }
   }, [setModels, setMessage])
 
   const killSelected = useCallback(async () => {
     if (!selected || !instMap.get(selected.id)) return
-    await stopModel(selected.id, { drain: false })
-    setInstances(liveInstances())
-  }, [selected, instMap, setInstances])
+    if (busyIdsRef.current.has(selected.id)) return
+    busyIdsRef.current.add(selected.id)
+    try {
+      await stopModel(selected.id, { drain: false })
+      setInstances(liveInstances())
+    } catch (err) {
+      setMessage(`error: ${errMsg(err)}`)
+    } finally {
+      busyIdsRef.current.delete(selected.id)
+    }
+  }, [selected, instMap, setInstances, setMessage])
 
   return { toggleStartStop, restart, toggleExpose, deleteEntry, rescan, killSelected }
 }

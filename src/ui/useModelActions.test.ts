@@ -11,9 +11,11 @@ const stopModel = vi.fn()
 const loadPersistedInstances = vi.fn()
 const pidAlive = vi.fn()
 const useCallbackMock = vi.fn((fn: unknown) => fn)
+const useRefMock = vi.fn((initial: unknown) => ({ current: initial }))
 
 vi.mock("react", () => ({
-  useCallback: useCallbackMock
+  useCallback: useCallbackMock,
+  useRef: useRefMock
 }))
 
 vi.mock("../registry/index.js", () => ({
@@ -398,5 +400,85 @@ describe("useModelActions", () => {
     })
     await actions.restart()
     expect(setMessage).toHaveBeenCalledWith("error: failed to restart a")
+  })
+
+  it("catches errors in killSelected, toggleExpose, and rescan and reports via setMessage", async () => {
+    const setMessage = vi.fn()
+    const setInstances = vi.fn()
+    const setModels = vi.fn()
+    const runningEntry = entry()
+    const inst = instance()
+
+    stopModel.mockRejectedValueOnce(new Error("stop failed"))
+    setPublished.mockImplementationOnce(() => { throw new Error("pi sync failed") })
+    scanModelsAndReport.mockImplementationOnce(() => { throw new Error("scan failed") })
+
+    const { useModelActions } = await import("./useModelActions.js")
+    const actions = useModelActions({
+      selected: runningEntry,
+      instMap: new Map([[runningEntry.id, inst]]),
+      setMessage,
+      setInstances,
+      setModels
+    })
+
+    await actions.killSelected()
+    expect(setMessage).toHaveBeenCalledWith("error: stop failed")
+
+    actions.toggleExpose()
+    expect(setMessage).toHaveBeenCalledWith("error: pi sync failed")
+
+    actions.rescan()
+    expect(setMessage).toHaveBeenCalledWith("error: scan failed")
+  })
+
+  it("sorts models by running then slug when refreshing models", async () => {
+    const setModels = vi.fn()
+    const mZ = entry({ id: "org/Z", slug: "z" })
+    const mA = entry({ id: "org/A", slug: "a" })
+    const mRunning = entry({ id: "org/M", slug: "m" })
+    listModels.mockReturnValue([mZ, mA, mRunning])
+    loadPersistedInstances.mockReturnValue([instance({ id: "org/M", slug: "m", pid: 42 })])
+    pidAlive.mockReturnValue(true)
+
+    const { useModelActions } = await import("./useModelActions.js")
+    const actions = useModelActions({
+      selected: mA,
+      instMap: new Map(),
+      setMessage: vi.fn(),
+      setInstances: vi.fn(),
+      setModels
+    })
+
+    actions.rescan()
+    expect(setModels).toHaveBeenCalledWith([mRunning, mA, mZ])
+  })
+
+  it("prevents concurrent lifecycle actions on the same model via busyIdsRef", async () => {
+    let resolveStart!: (value: { instance: ActiveInstance }) => void
+    startModel.mockImplementationOnce(() => new Promise(resolve => { resolveStart = resolve }))
+
+    const { useModelActions } = await import("./useModelActions.js")
+    const actions = useModelActions({
+      selected: entry(),
+      instMap: new Map(),
+      setMessage: vi.fn(),
+      setInstances: vi.fn(),
+      setModels: vi.fn()
+    })
+
+    const p1 = actions.toggleStartStop()
+    const p2 = actions.toggleStartStop()
+    const p3 = actions.restart()
+    expect(startModel).toHaveBeenCalledTimes(1)
+    expect(restartModel).not.toHaveBeenCalled()
+
+    resolveStart({ instance: instance({ port: 9001 }) })
+    await Promise.all([p1, p2, p3])
+
+    // After completion, busy guard is released
+    restartModel.mockResolvedValueOnce({ instance: instance({ port: 9001 }) })
+    await actions.restart()
+    expect(restartModel).toHaveBeenCalledTimes(1)
   })
 })

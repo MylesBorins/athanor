@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react"
 import { Box, Text, useInput } from "ink"
-import { pull } from "../pull/hf.js"
+import { pullModel } from "../app/models.js"
 import { PullAbortedError, type ProgressEvent } from "../pull/download.js"
 
 export interface PullModalProps {
@@ -84,7 +84,7 @@ export const PullModal: React.FC<PullModalProps> = ({
     setStage("running")
     const ctl = new AbortController()
     abortRef.current = ctl
-    pull({
+    pullModel({
       repo: r,
       file: f,
       signal: ctl.signal,

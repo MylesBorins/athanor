@@ -95,8 +95,8 @@ describe("useDownloads hook lifecycle", () => {
       return new Promise<{ entry: { slug: string; port: number } }>(() => {})
     })
 
-    vi.doMock("../pull/hf.js", () => ({
-      pull: mockPull
+    vi.doMock("../app/models.js", () => ({
+      pullModel: mockPull
     }))
 
     const { useDownloads } = await import("./useDownloads.js")
@@ -183,8 +183,8 @@ describe("useDownloads hook lifecycle", () => {
       throw new Error("failed download")
     })
 
-    vi.doMock("../pull/hf.js", () => ({
-      pull: mockPull
+    vi.doMock("../app/models.js", () => ({
+      pullModel: mockPull
     }))
 
     const { useDownloads } = await import("./useDownloads.js")
@@ -242,8 +242,8 @@ describe("useDownloads hook lifecycle", () => {
       })
     })
 
-    vi.doMock("../pull/hf.js", () => ({
-      pull: mockPull
+    vi.doMock("../app/models.js", () => ({
+      pullModel: mockPull
     }))
 
     const { useDownloads } = await import("./useDownloads.js")

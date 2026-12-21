@@ -102,7 +102,11 @@ function sortValue(sort: SearchSort, r: SearchResult): number {
     case "downloads": return r.downloads ?? -1
     case "likes":     return r.likes ?? -1
     case "trending":  return r.trendingScore ?? -1
-    case "modified":  return r.lastModified ? Date.parse(r.lastModified) : -1
+    case "modified": {
+      if (!r.lastModified) return -1
+      const ts = Date.parse(r.lastModified)
+      return Number.isNaN(ts) ? -1 : ts
+    }
     case "size":      return r.sizeBytes ?? -1
     case "fit":       return r.downloads ?? -1
   }
@@ -482,7 +486,7 @@ export async function searchModels(opts: SearchOpts = {}): Promise<SearchResult[
     ])
     merged = sortByKey(sort, dedupe([...mlx, ...gguf, ...untaggedMlx, ...exact]).filter(r => matchesOwner(r, owner)))
   }
-  if (filter !== "any" && (sort === "size" || sort === "fit")) merged = sortBySize(merged)
+  if (filter !== "any" && sort === "size") merged = sortBySize(merged)
   return merged.slice(0, opts.limit ?? 20)
 }
 

@@ -69,7 +69,10 @@ export function useAppInput(opts: AppInputOpts): void {
       if (input && !key.ctrl && !key.meta) setFilter(f => f + input)
       return
     }
-    if (key.tab) { setMode(m => (m === "logs" ? "list" : "logs")); return }
+    if (key.tab) {
+      if (models.length > 0) setMode(m => (m === "logs" ? "list" : "logs"))
+      return
+    }
     if (mode === "logs") {
       const page = Math.max(1, Math.floor(dims.rows / 2))
       if (key.upArrow)        { setLogScroll(o => o + 1); return }
@@ -87,6 +90,7 @@ export function useAppInput(opts: AppInputOpts): void {
         if (s) { setPullPrefill(s); setMode("pull") }
         return
       }
+      if (input === "D") { setMode("downloads"); return }
       if (input === "s") { rescan(); return }
       if (input === "p") { setPullPrefill(undefined); setMode("pull"); return }
       if (input === "S") { setMode("search"); return }
@@ -102,7 +106,7 @@ export function useAppInput(opts: AppInputOpts): void {
     else if (input === "d") { if (selected) setMode("confirm-delete") }
     else if (input === "D") setMode("downloads")
     else if (input === "s") rescan()
-    else if (input === "/") { setFilter(""); setMode("filter") }
+    else if (input === "/" && mode !== "logs") { setFilter(""); setMode("filter") }
     else if (input === "p") { setPullPrefill(undefined); setMode("pull") }
     else if (input === "S") setMode("search")
     else if (input === "e") { if (selected) setMode("preset") }

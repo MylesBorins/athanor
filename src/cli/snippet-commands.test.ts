@@ -47,6 +47,53 @@ describe("cmdSnippet", () => {
     expect(output).toContain("custom-y")
   })
 
+  it("escapes special characters in modelId for Bash and Python snippets", () => {
+    upsertModel(mlxEntry({
+      id: "org/it's-\"quoted\"\\model",
+      slug: "special-model",
+      source: { type: "hf", repo: "org/it's-\"quoted\"\\model" }
+    }))
+    cmdSnippet("special-model")
+
+    const output = vi.mocked(console.log).mock.calls.map(args => args[0] as string).join("\n")
+    // Bash single-quote escape + JSON escaping
+    expect(output).toContain(`"model": "org/it'\\''s-\\"quoted\\"\\\\model"`)
+    // Python JSON string literal
+    expect(output).toContain(`model="org/it's-\\"quoted\\"\\\\model"`)
+  })
+
+  it("derives image input for MLX VLM and reasoningEffort + mmproj image input for llama.cpp", () => {
+    upsertModel(mlxEntry({
+      id: "org/vlm-model",
+      slug: "vlm-model",
+      mlxFlavor: "vlm"
+    }))
+    cmdSnippet("vlm-model")
+    const vlmOut = vi.mocked(console.log).mock.calls.map(args => args[0] as string).join("\n")
+    expect(vlmOut).toContain(`"input": [\n            "text",\n            "image"\n          ]`)
+    expect(vlmOut).toContain(`"supportsReasoningEffort": false`)
+    expect(vlmOut).toContain(`"supportsDeveloperRole": false`)
+
+    vi.mocked(console.log).mockClear()
+    upsertModel({
+      id: "org/llama-vision:model.gguf",
+      slug: "llama-vision",
+      path: "/m/model.gguf",
+      runtime: "llama.cpp",
+      source: { type: "hf", repo: "org/llama-vision", file: "model.gguf" },
+      port: 8082,
+      publish: true,
+      addedAt: 1,
+      mmprojPath: "/m/mmproj.gguf",
+      reasoningEffort: { enum: ["low", "medium", "high"], templateDefault: "medium", athanorDefault: "medium" }
+    })
+    cmdSnippet("llama-vision")
+    const llamaOut = vi.mocked(console.log).mock.calls.map(args => args[0] as string).join("\n")
+    expect(llamaOut).toContain(`"input": [\n            "text",\n            "image"\n          ]`)
+    expect(llamaOut).toContain(`"supportsReasoningEffort": true`)
+    expect(llamaOut).not.toContain(`"supportsDeveloperRole"`)
+  })
+
   it("exits process and logs error on unknown model", () => {
     const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => { throw new Error("process.exit") }) as any)
     expect(() => cmdSnippet("nonexistent")).toThrow("process.exit")

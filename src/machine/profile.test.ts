@@ -78,6 +78,29 @@ describe("detectMachineProfile (mocked Darwin platform)", () => {
     expect(profile.chip).toBeNull()
     expect(profile.memoryBandwidthGBs).toBeUndefined()
   })
+
+  it("memoizes detectMachineProfile until resetMachineProfileCache is called", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin" })
+    const execFileSyncMock = vi.fn(() => "Apple M4 Max\n")
+    vi.doMock("os", () => ({
+      default: {},
+      totalmem: () => 64 * 1024 ** 3
+    }))
+    vi.doMock("child_process", () => ({
+      execFileSync: execFileSyncMock
+    }))
+
+    const mod = await import("./profile.js")
+    const first = mod.detectMachineProfile()
+    const second = mod.detectMachineProfile()
+    expect(second).toBe(first)
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1)
+
+    mod.resetMachineProfileCache()
+    const third = mod.detectMachineProfile()
+    expect(third).toEqual(first)
+    expect(execFileSyncMock).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe("estimateMemoryBandwidth", () => {

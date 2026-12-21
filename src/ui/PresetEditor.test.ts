@@ -931,4 +931,52 @@ describe("PresetEditor component rendering and keyboard interaction", () => {
 
     app.unmount()
   })
+
+  it("rejects saving an empty formula and shows an error notice", async () => {
+    const { deleteUserFormula, listFormulas } = await import("../presets/recipes.js")
+    for (const f of listFormulas()) {
+      if (f.source === "user") deleteUserFormula(f.name)
+    }
+
+    const emptyModel: ModelEntry = {
+      id: "mlx-community/EmptyFormulaModel",
+      slug: "empty-formula-model",
+      path: "/fake/path/empty-formula",
+      runtime: "mlx",
+      source: { type: "hf", repo: "mlx-community/EmptyFormulaModel" },
+      port: 18092,
+      publish: true,
+      addedAt: Date.now()
+    }
+    upsertModel(emptyModel)
+
+    const { PresetEditor } = await import("./PresetEditor.js")
+    const onClose = vi.fn()
+    const stream = new PassThrough()
+    const chunks: string[] = []
+    stream.on("data", c => chunks.push(c.toString()))
+
+    const app = ink.render(
+      React.createElement(PresetEditor, {
+        entryId: emptyModel.id,
+        onClose
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false, debug: true }
+    )
+    await new Promise(r => setTimeout(r, 40))
+
+    getHandler()("s", {})
+    await new Promise(r => setTimeout(r, 20))
+    for (let i = 0; i < 30; i++) getHandler()("", { backspace: true })
+    for (const ch of "empty-attempt") getHandler()(ch, {})
+    await new Promise(r => setTimeout(r, 20))
+    chunks.length = 0
+    getHandler()("", { return: true })
+    await new Promise(r => setTimeout(r, 40))
+
+    expect(chunks.join("")).toContain("error: cannot save empty formula")
+    expect(listFormulas().some(f => f.name === "empty-attempt")).toBe(false)
+
+    app.unmount()
+  })
 })
