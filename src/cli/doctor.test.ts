@@ -163,7 +163,7 @@ describe("binaryUpdateStatus", () => {
     const fetchSpy = mockPypiFetch("0.30.0")
     const status = await binaryUpdateStatus("hf", "0.29.0")
     expect(status?.outdated).toBe(true)
-    expect(status?.hint).toBe("uv tool upgrade hf")
+    expect(status?.hint).toBe("uv tool upgrade huggingface-hub")
     expect(fetchSpy).toHaveBeenCalledWith(
       "https://pypi.org/pypi/huggingface-hub/json",
       expect.objectContaining({ signal: expect.any(AbortSignal) })
@@ -220,6 +220,27 @@ describe("binaryVersion site-packages miss", () => {
       fs.writeFileSync(binaryPath, "#!/bin/sh\n")
 
       const ver = await binaryVersion("mlx_lm.server", binaryPath)
+      expect(ver).toBeNull()
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it("requires a hyphen delimiter after package prefix in dist-info name", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-doctor-prefix-"))
+    try {
+      const toolDir = path.join(tmp, "uv-tools", "hf-tool")
+      const binDir = path.join(toolDir, "bin")
+      const libDir = path.join(toolDir, "lib", "python3.12", "site-packages")
+      const wrongDistInfo = path.join(libDir, "hf_transfer-0.1.9.dist-info")
+      fs.mkdirSync(binDir, { recursive: true })
+      fs.mkdirSync(wrongDistInfo, { recursive: true })
+
+      const hfBin = path.join(binDir, "hf")
+      fs.writeFileSync(hfBin, "#!/bin/sh\n")
+      fs.writeFileSync(path.join(wrongDistInfo, "METADATA"), "Name: hf-transfer\nVersion: 0.1.9\n")
+
+      const ver = await binaryVersion("hf", hfBin)
       expect(ver).toBeNull()
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })

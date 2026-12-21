@@ -58,7 +58,7 @@ function distInfoVersion(sitePackagesDir: string, packageNames: string[]): strin
     for (const entry of names) {
       if (!entry.endsWith(".dist-info")) continue
       const lower = entry.toLowerCase()
-      const matchesPrefix = [...prefixes].some(prefix => lower.startsWith(prefix))
+      const matchesPrefix = [...prefixes].some(prefix => lower.startsWith(`${prefix}-`))
       if (!matchesPrefix) continue
       const version = readMetadataVersion(path.join(sitePackagesDir, entry, "METADATA"))
       if (version) return version
@@ -202,7 +202,7 @@ export async function binaryUpdateStatus(binary: string, installed: string): Pro
       return latest ? {
         latest,
         outdated: compareVersions(installed, latest) < 0,
-        hint: "uv tool upgrade hf"
+        hint: "uv tool upgrade huggingface-hub"
       } : null
     }
     case "llama-server": {

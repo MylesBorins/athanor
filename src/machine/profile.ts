@@ -50,14 +50,22 @@ function readChipString(): string | null {
   }
 }
 
+let cachedProfile: MachineProfile | null = null
+
+export function resetMachineProfileCache(): void {
+  cachedProfile = null
+}
+
 export function detectMachineProfile(): MachineProfile {
+  if (cachedProfile) return cachedProfile
   const totalMemoryBytes = os.totalmem()
   const chip = readChipString()
-  return {
+  cachedProfile = {
     totalMemoryBytes,
     totalMemoryGiB: totalMemoryBytes / (1024 ** 3),
     chip,
     memoryBandwidthGBs: estimateMemoryBandwidth(chip)
   }
+  return cachedProfile
 }
 

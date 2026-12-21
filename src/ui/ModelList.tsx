@@ -86,12 +86,16 @@ export interface ModelListProps {
   cols?: number
   compact?: boolean
   maxRows?: number
+  filter?: string
 }
 
 export const ModelList: React.FC<ModelListProps> = ({
-  models, selectedIndex, instances, stats, cols, compact = false, maxRows
+  models, selectedIndex, instances, stats, cols, compact = false, maxRows, filter
 }) => {
   if (models.length === 0) {
+    if (filter) {
+      return <Text dimColor>no models match &quot;{filter}&quot; — press `/` to change filter</Text>
+    }
     return <Text dimColor>registry empty — press `p` to pull a model or `s` to scan</Text>
   }
   const width = cols ?? 200

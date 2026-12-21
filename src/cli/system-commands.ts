@@ -1,4 +1,5 @@
 import * as fs from "fs"
+import * as os from "os"
 import React from "react"
 import { render } from "ink"
 import { loadConfig, PATHS } from "../config/index.js"
@@ -54,6 +55,10 @@ async function runSearchTui(opts: SearchCmdOpts): Promise<void> {
       initialQuery: opts.query,
       initialFilter: opts.filter,
       initialSort: opts.sort,
+      initialAuthor: opts.author,
+      initialLimit: opts.limit,
+      models: listModels(),
+      machineMemBytes: os.totalmem(),
       onExit: (msg) => { finalMessage = msg }
     }),
     { exitOnCtrlC: true }

@@ -45,10 +45,15 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
   modeRef.current = mode
   const selectedRef = useRef<ModelEntry | undefined>(undefined)
 
+  useEffect(() => {
+    if (mode === "list" || mode === "logs") {
+      setLastBaseMode(mode)
+    }
+  }, [mode])
+
   const setMode = useCallback((newMode: React.SetStateAction<Mode>) => {
     const next = typeof newMode === "function" ? newMode(modeRef.current) : newMode
     if (next === "list" || next === "logs") {
-      setLastBaseMode(next)
       setModalTargetId(null)
     } else if (next === "preset" || next === "confirm-delete") {
       setModalTargetId(selectedRef.current?.id ?? null)
@@ -440,10 +445,9 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
     ? bodyRows
     : showLogPreview
       ? Math.max(4, Math.min(filtered.length, Math.floor((bodyRows - 1) * 0.6)))
-      : Math.max(1, filtered.length)
+      : Math.max(1, Math.min(filtered.length, bodyRows))
   const listRows = isEmpty ? bodyRows : visibleListRows
   const logRows = showLogPreview ? Math.max(4, bodyRows - listRows - 1) : 0
-  const compactViewportRows = !isEmpty && !showLogPreview && dims.rows <= 24 ? visibleListRows : undefined
   const listHelp = isEmpty
     ? (dims.cols < 90 ? "↑↓ move · ⏎ pull · p · S · s · D · q" : "↑↓ move · ⏎ pull · p repo · S search · s scan · D downloads · q quit")
     : (dims.cols < 90 ? "↑↓ move · ⏎ toggle · r · k · P · d · D · / · t · tab · q" : "↑↓ move · ⏎ toggle · r restart · k kill · P expose · d delete · D downloads · s scan · p pull · S search · e formula · t telemetry · / filter · tab logs · q quit")
@@ -463,7 +467,7 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
                 <Suggestions selectedIndex={suggIdx} />
               </Box>
             : <>
-                <Box flexDirection="column" height={compactViewportRows ?? visibleListRows} overflow="hidden">
+                <Box flexDirection="column" height={visibleListRows} overflow="hidden">
                   <ModelList
                     models={filtered}
                     selectedIndex={selectedIdx}
@@ -471,7 +475,8 @@ const App: React.FC<AppProps> = ({ initialMessage }) => {
                     stats={instStats}
                     cols={dims.cols}
                     compact={compactList}
-                    maxRows={compactViewportRows}
+                    maxRows={visibleListRows}
+                    filter={filter}
                   />
                 </Box>
                 {showLogPreview

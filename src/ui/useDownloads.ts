@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { pull } from "../pull/hf.js"
+import { pullModel } from "../app/models.js"
 import { PullAbortedError, type ProgressEvent } from "../pull/download.js"
 
 export type DownloadTaskStatus = "queued" | "running" | "done" | "error" | "cancelled"
@@ -162,7 +162,7 @@ export function useDownloads(onTaskFinished?: (message: string) => void): Downlo
       }))
     }
 
-    void pull({
+    void pullModel({
       repo: input.repo,
       file: input.file,
       signal: abort.signal,

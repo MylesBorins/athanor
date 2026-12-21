@@ -157,7 +157,7 @@ describe("runCli dispatcher", () => {
     expect(mockCommands.cmdStop).toHaveBeenCalledWith("qwen-7b")
   })
 
-  it("routes logs command with default and custom lines", async () => {
+  it("routes logs command with default and custom lines, including flags before positional arg", async () => {
     const runCli = await getRunner()
     expect(await runCli(["logs", "qwen-7b"])).toBe(true)
     expect(mockCommands.cmdLogs).toHaveBeenCalledWith("qwen-7b", 200)
@@ -165,14 +165,26 @@ describe("runCli dispatcher", () => {
     expect(await runCli(["logs", "qwen-7b", "-n", "50"])).toBe(true)
     expect(mockCommands.cmdLogs).toHaveBeenCalledWith("qwen-7b", 50)
 
-    expect(await runCli(["logs", "qwen-7b", "-n", "invalid"])).toBe(true)
-    expect(mockCommands.cmdLogs).toHaveBeenCalledWith("qwen-7b", 200)
+    expect(await runCli(["logs", "-n", "50", "qwen-7b"])).toBe(true)
+    expect(mockCommands.cmdLogs).toHaveBeenCalledWith("qwen-7b", 50)
+
+    await expect(runCli(["logs", "qwen-7b", "-n", "invalid"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["logs", "qwen-7b", "-n", "0"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["logs", "qwen-7b", "-n"])).rejects.toThrow("process.exit: 1")
   })
 
-  it("routes pull with optional file and revision flags", async () => {
+  it("routes pull with optional file, revision, and mmproj flags in any order", async () => {
     const runCli = await getRunner()
     expect(await runCli(["pull", "org/repo", "--file", "model.gguf", "--revision", "main"])).toBe(true)
     expect(mockCommands.cmdPull).toHaveBeenCalledWith("org/repo", "model.gguf", "main")
+
+    expect(await runCli(["pull", "--mmproj", "org/repo"])).toBe(true)
+    expect(mockCommands.cmdPull).toHaveBeenCalledWith("org/repo", undefined, undefined, true)
+
+    expect(await runCli(["pull", "--file", "q4.gguf", "org/repo"])).toBe(true)
+    expect(mockCommands.cmdPull).toHaveBeenCalledWith("org/repo", "q4.gguf", undefined)
+
+    await expect(runCli(["pull", "org/repo", "--file", "--mmproj"])).rejects.toThrow("process.exit: 1")
   })
 
   it("routes search and trending commands with flag parsing", async () => {
@@ -197,6 +209,11 @@ describe("runCli dispatcher", () => {
 
     expect(await runCli(["search", "--any"])).toBe(true)
     expect(mockCommands.cmdSearch).toHaveBeenCalledWith(expect.objectContaining({ filter: "any" }))
+
+    await expect(runCli(["search", "--sort", "bogus"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["search", "--limit", "0"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["search", "--limit", "1.5"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["search", "--author", "--mlx"])).rejects.toThrow("process.exit: 1")
   })
 
   it("routes show and snippet commands", async () => {
@@ -239,6 +256,9 @@ describe("runCli dispatcher", () => {
 
     expect(await runCli(["formula", "qwen", "save", "custom", "my description"])).toBe(true)
     expect(mockCommands.cmdFormulaSave).toHaveBeenCalledWith("qwen", "custom", "my description")
+
+    expect(await runCli(["formula", "qwen", "save", "custom2", "multi", "word", "description"])).toBe(true)
+    expect(mockCommands.cmdFormulaSave).toHaveBeenCalledWith("qwen", "custom2", "multi word description")
   })
 
   it("routes prefix formula/preset subcommands (e.g. formula set <slug>)", async () => {
@@ -299,6 +319,9 @@ describe("runCli dispatcher", () => {
     })
 
     await expect(runCli(["router", "--port", "abc"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["router", "--port", "0"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["router", "--port", "70000"])).rejects.toThrow("process.exit: 1")
+    await expect(runCli(["router", "--port", "--verbose"])).rejects.toThrow("process.exit: 1")
     expect(exitSpy).toHaveBeenCalledWith(1)
   })
 
@@ -314,12 +337,15 @@ describe("runCli dispatcher", () => {
     expect(mockCommands.cmdTelemetry).toHaveBeenCalledWith(["compare"])
   })
 
-  it("renders usage on help flags", async () => {
+  it("renders usage on help flags with complete descriptions and flags", async () => {
     const runCli = await getRunner()
     expect(await runCli(["help"])).toBe(true)
     expect(await runCli(["--help"])).toBe(true)
     expect(await runCli(["-h"])).toBe(true)
-    expect(consoleLogSpy).toHaveBeenCalled()
+    const out = consoleLogSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n")
+    expect(out).toContain("<id|slug> [-y]")
+    expect(out).toContain("stop and start a model")
+    expect(out).toContain("download a model from HuggingFace and register it")
   })
 
   it("exits with 1 on unknown command", async () => {

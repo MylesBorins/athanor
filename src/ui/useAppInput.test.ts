@@ -699,6 +699,71 @@ describe("useAppInput", () => {
     handler("d", {})
     expect(setMode).not.toHaveBeenCalled()
   })
+
+  it("handles D in empty state, ignores tab on empty registry, and ignores / in logs mode", async () => {
+    const setMode = vi.fn()
+    const setFilter = vi.fn()
+    const { useAppInput } = await import("./useAppInput.js")
+
+    useAppInput({
+      mode: "list",
+      dims: { cols: 100, rows: 30 },
+      models: [],
+      filtered: [],
+      selected: undefined,
+      selectedInst: undefined,
+      suggIdx: 0,
+      lastMouseAtRef: { current: 0 },
+      setMode,
+      setFilter,
+      setSelectedIdx: vi.fn(),
+      setLogScroll: vi.fn(),
+      setSuggIdx: vi.fn(),
+      setPullPrefill: vi.fn(),
+      exit: vi.fn(),
+      toggleStartStop: vi.fn(async () => {}),
+      restart: vi.fn(async () => {}),
+      killSelected: vi.fn(async () => {}),
+      toggleExpose: vi.fn(),
+      deleteEntry: vi.fn(),
+      rescan: vi.fn()
+    })
+
+    let handler = useInput.mock.calls[0][0]
+    handler("", { tab: true })
+    expect(setMode).not.toHaveBeenCalled()
+    handler("D", {})
+    expect(setMode).toHaveBeenCalledWith("downloads")
+
+    vi.clearAllMocks()
+    useAppInput({
+      mode: "logs",
+      dims: { cols: 100, rows: 30 },
+      models: [{ id: "a", slug: "a" } as any],
+      filtered: [{ id: "a", slug: "a" } as any],
+      selected: { id: "a", slug: "a" } as any,
+      selectedInst: undefined,
+      suggIdx: 0,
+      lastMouseAtRef: { current: 0 },
+      setMode,
+      setFilter,
+      setSelectedIdx: vi.fn(),
+      setLogScroll: vi.fn(),
+      setSuggIdx: vi.fn(),
+      setPullPrefill: vi.fn(),
+      exit: vi.fn(),
+      toggleStartStop: vi.fn(async () => {}),
+      restart: vi.fn(async () => {}),
+      killSelected: vi.fn(async () => {}),
+      toggleExpose: vi.fn(),
+      deleteEntry: vi.fn(),
+      rescan: vi.fn()
+    })
+    handler = useInput.mock.calls[0][0]
+    handler("/", {})
+    expect(setFilter).not.toHaveBeenCalled()
+    expect(setMode).not.toHaveBeenCalled()
+  })
 })
 
 

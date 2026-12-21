@@ -161,4 +161,26 @@ describe("ModelList component rendering", () => {
     )
     expect(pagedOutput).toBeDefined()
   })
+
+  it("distinguishes empty filter matches from an empty registry", () => {
+    const emptyRegistry = ink.renderToString(
+      React.createElement(ModelList, {
+        models: [],
+        instances: new Map(),
+        selectedIndex: 0
+      })
+    )
+    expect(emptyRegistry).toContain("registry empty")
+
+    const emptyFilter = ink.renderToString(
+      React.createElement(ModelList, {
+        models: [],
+        instances: new Map(),
+        selectedIndex: 0,
+        filter: "llama"
+      })
+    )
+    expect(emptyFilter).toContain('no models match "llama"')
+    expect(emptyFilter).not.toContain("registry empty")
+  })
 })

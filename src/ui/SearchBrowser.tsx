@@ -17,7 +17,7 @@ import { fetchRepoTree } from "../pull/api.js"
 import { DownloadsModal } from "./DownloadsModal.js"
 import { PullModal } from "./PullModal.js"
 import { useDownloads } from "./useDownloads.js"
-import { detectMachineProfile } from "../machine/profile.js"
+import { detectMachineProfile, type MachineProfile } from "../machine/profile.js"
 import { buildSearchRecommendation, sortByFit } from "../search/recommend.js"
 
 // Column definitions shared by Header and Row so click-on-header
@@ -65,6 +65,8 @@ export interface SearchBrowserProps {
   initialQuery?: string
   initialFilter?: SearchFilter
   initialSort?: SearchSort
+  initialAuthor?: string
+  initialLimit?: number
   onExit: (message?: string) => void
   onQueueDownload?: (input: { repo: string; file?: string }) => void
   embedded?: boolean
@@ -79,17 +81,18 @@ function SearchDetailsModal({
   hint,
   width,
   selectedFileIdx,
+  machine,
   machineMemBytes
 }: {
   result: SearchResult
   hint: SearchSelectionHint | null
   width: number
   selectedFileIdx: number
+  machine: MachineProfile
   machineMemBytes?: number
 }) {
   const runtime = runtimeBadge(result)
   const isGguf = result.runtime === "llama.cpp"
-  const machine = detectMachineProfile()
   const rec = buildSearchRecommendation(result, machine, hint ?? undefined)
   const bodyLines = [
     { label: "runtime", value: runtime.label, color: runtime.color },
@@ -301,7 +304,7 @@ function Header({ cols, layout, sort }: { cols: number; layout: Layout; sort: Se
 }
 
 export const SearchBrowser: React.FC<SearchBrowserProps> = ({
-  initialQuery, initialFilter, initialSort, onExit, onQueueDownload, embedded, models, machineMemBytes
+  initialQuery, initialFilter, initialSort, initialAuthor, initialLimit, onExit, onQueueDownload, embedded, models, machineMemBytes
 }) => {
   const { exit } = useApp()
   const { stdout } = useStdout()
@@ -350,7 +353,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
   // Run a search for the current (query, filter, sort). Results are
   // keyed by that triple so unrelated re-renders don't kick off a new
   // network round-trip; changing any axis resets the paginated stream.
-  const runKey = `${query}\x00${filter}\x00${sort}`
+  const runKey = `${query}\x00${filter}\x00${sort}\x00${initialAuthor ?? ""}\x00${initialLimit ?? ""}`
   useEffect(() => {
     let cancelled = false
     requestGenRef.current += 1
@@ -362,7 +365,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
     setResults([]); setCursor(undefined); setSelectionHint(null); setSelectionHintsById(cachedHints)
     cursorRef.current = undefined
     seenIdsRef.current = new Set()
-    searchModelsPage({ query, filter, sort })
+    searchModelsPage({ query, filter, sort, author: initialAuthor, limit: initialLimit })
       .then(p => {
         if (cancelled) return
         for (const r of p.results) seenIdsRef.current.add(r.id)
@@ -404,7 +407,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
     const gen = requestGenRef.current
     loadingMoreRef.current = true
     setLoadingMore(true)
-    searchModelsPage({ query, filter, sort }, cur)
+    searchModelsPage({ query, filter, sort, author: initialAuthor, limit: initialLimit }, cur)
       .then(p => {
         if (requestGenRef.current !== gen) return
         const fresh: SearchResult[] = []
@@ -832,6 +835,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
               hint={selectionHint}
               width={modalWidth}
               selectedFileIdx={selectedFileIdx}
+              machine={machine}
               machineMemBytes={machineMemBytes}
             />
           </Box>

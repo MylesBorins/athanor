@@ -324,6 +324,11 @@ export const PresetEditor: React.FC<PresetEditorProps> = ({
           return
         }
         const active = entry.formula ?? entry.preset
+        const activeBag = active?.runtime === "mlx" ? active.mlx : active?.runtime === "llama.cpp" ? active.llama : undefined
+        if (!active || !activeBag || Object.keys(activeBag).length === 0) {
+          setNotice("error: cannot save empty formula")
+          return
+        }
         const formula: Formula = {
           name,
           description: `Custom formula saved from ${entry.slug}`,

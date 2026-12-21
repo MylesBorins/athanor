@@ -88,20 +88,20 @@ athanor start    <id|slug> [-y]  start a model (bypassing confirmation with -y)
 athanor stop     [<id|slug>|--all] stop one or all running models
 athanor restart  <id|slug> [-y]  stop + start a model
 athanor logs     <id|slug> [-n N] tail last N lines of a model's log
-athanor pull     <repo> [--file F] [--mmproj] download from Hugging Face and register
-athanor search   [q] [--mlx|--gguf] search Hugging Face Hub
-athanor trending [--mlx|--gguf]  view trending models on Hugging Face
-athanor formula  <slug> ...      tune launch flags (set, unset, clear, apply, save)
+athanor pull     <repo> [--file F] [--revision R] [--mmproj] download from Hugging Face and register
+athanor search   [q] [--mlx|--gguf|--any] [--author A] [--sort S] [--limit N] search Hugging Face Hub
+athanor trending [--mlx|--gguf|--any] [--author A] [--limit N] view trending models on Hugging Face
+athanor formula  <slug> ...      tune launch flags (show, set, unset, clear, apply, save)
 athanor formulas [delete <name>] list or manage custom formulas in library
 athanor flavor   <slug> lm|vlm   switch MLX runtime flavor (lm = text, vlm = vision)
 athanor expose   <id|slug>       include model in pi-agent catalog
 athanor hide     <id|slug>       remove model from pi-agent catalog
 athanor rm       <id|slug> [-y]  delete model files from disk and remove from registry (must be stopped)
 athanor sync                     manually rewrite pi-agent catalog
-athanor router   [--port P]      run the ingress server in the foreground
+athanor router   [--host H] [--port P] [--verbose] run the ingress server in the foreground
 athanor config                   print resolved configuration and file paths
 athanor doctor   [--check-updates] verify required binaries and check for updates
-athanor telemetry [<slug>|clear] view historical generation throughput and metrics
+athanor telemetry [ls|<slug>|compare|clear] view historical generation throughput and metrics
 ```
 
 `<id|slug>` accepts either the canonical repository ID or the short model slug.
@@ -115,16 +115,18 @@ athanor telemetry [<slug>|clear] view historical generation throughput and metri
 | `↑` / `↓` / Wheel | Move highlighted selection |
 | `⏎` (Enter) | Start (if idle) or stop (if running) the highlighted model |
 | `r` | Restart highlighted model |
-| `k` | Force kill highlighted model process |
+| `k` | Stop highlighted model immediately (without draining in-flight requests) |
 | `P` | Toggle pi-agent visibility (`expose` / `hide`) |
 | `d` | Delete model files from disk and remove from registry (must be stopped) |
 | `D` | Open Downloads modal |
 | `s` | Rescan models from cache |
 | `p` | Open Pull modal to download a model |
+| `S` | Open Hugging Face Search browser |
 | `e` | Open Formula Editor to adjust runtime parameters |
 | `t` | Open Telemetry modal |
 | `/` | Filter model list by text |
 | `tab` | Toggle full-screen log viewer mode |
+| `PgUp` / `PgDn` / `g` / `G` | Page up/down, jump to top/tail (in full-screen log viewer) |
 | `q` | Quit TUI (running models remain active in background) |
 
 ---

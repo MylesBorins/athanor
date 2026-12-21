@@ -28,7 +28,7 @@ describe("PullModal", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.resetModules()
-    vi.doUnmock("../pull/hf.js")
+    vi.doUnmock("../app/models.js")
   })
 
   it("renders in repo stage and advances to file stage on enter", async () => {
@@ -81,7 +81,7 @@ describe("PullModal", () => {
 
   it("advances from repo to file stage and starts pull on return", async () => {
     const mockPull = vi.fn(async () => ({ entry: { slug: "file-model", port: 8081 } }))
-    vi.doMock("../pull/hf.js", () => ({ pull: mockPull }))
+    vi.doMock("../app/models.js", () => ({ pullModel: mockPull }))
 
     const onDone = vi.fn()
     const onCancel = vi.fn()
@@ -142,8 +142,8 @@ describe("PullModal", () => {
       return new Promise<{ entry: { slug: string; port: number } }>(() => {})
     })
 
-    vi.doMock("../pull/hf.js", () => ({
-      pull: mockPull
+    vi.doMock("../app/models.js", () => ({
+      pullModel: mockPull
     }))
 
     const onDone = vi.fn()
@@ -215,8 +215,8 @@ describe("PullModal", () => {
   })
 
   it("calls onDone with success message when pull resolves", async () => {
-    vi.doMock("../pull/hf.js", () => ({
-      pull: vi.fn(async () => ({ entry: { slug: "my-model", port: 8080 } }))
+    vi.doMock("../app/models.js", () => ({
+      pullModel: vi.fn(async () => ({ entry: { slug: "my-model", port: 8080 } }))
     }))
 
     const onDone = vi.fn()
@@ -240,8 +240,8 @@ describe("PullModal", () => {
 
   it("calls onDone with cancellation message when PullAbortedError is thrown", async () => {
     const { PullAbortedError } = await import("../pull/download.js")
-    vi.doMock("../pull/hf.js", () => ({
-      pull: vi.fn(async () => {
+    vi.doMock("../app/models.js", () => ({
+      pullModel: vi.fn(async () => {
         throw new PullAbortedError()
       })
     }))
@@ -266,8 +266,8 @@ describe("PullModal", () => {
   })
 
   it("calls onDone with failure message on Error and non-Error objects", async () => {
-    vi.doMock("../pull/hf.js", () => ({
-      pull: vi.fn(async () => {
+    vi.doMock("../app/models.js", () => ({
+      pullModel: vi.fn(async () => {
         throw new Error("failed to connect to host")
       })
     }))
@@ -292,8 +292,8 @@ describe("PullModal", () => {
   })
 
   it("handles non-Error throw gracefully", async () => {
-    vi.doMock("../pull/hf.js", () => ({
-      pull: vi.fn(async () => {
+    vi.doMock("../app/models.js", () => ({
+      pullModel: vi.fn(async () => {
         throw "string error message"
       })
     }))
@@ -319,7 +319,7 @@ describe("PullModal", () => {
 
   it("starts in file stage without auto-pulling when autoStart is false", async () => {
     const mockPull = vi.fn(async (_opts: unknown) => ({ entry: { slug: "edited-gguf", port: 8082 } }))
-    vi.doMock("../pull/hf.js", () => ({ pull: mockPull }))
+    vi.doMock("../app/models.js", () => ({ pullModel: mockPull }))
 
     const onDone = vi.fn()
     const onCancel = vi.fn()
@@ -358,8 +358,8 @@ describe("PullModal", () => {
   })
 
   it("calls onCancel on Escape when no pull is actively running", async () => {
-    vi.doMock("../pull/hf.js", () => ({
-      pull: vi.fn(async () => {
+    vi.doMock("../app/models.js", () => ({
+      pullModel: vi.fn(async () => {
         throw new Error("boom")
       })
     }))
