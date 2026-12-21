@@ -13,13 +13,21 @@ export function healthUrl(runtime: RuntimeType, port: number): string {
 export async function probeHealth(
   runtime: RuntimeType,
   port: number,
-  timeoutMs = 1500
+  timeoutMs = 1500,
+  abort?: AbortSignal
 ): Promise<boolean> {
+  if (abort?.aborted) return false
   const url = healthUrl(runtime, port)
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  const canUseAny = Boolean(abort && typeof AbortSignal.any === "function")
+  const signal = canUseAny ? AbortSignal.any([ctrl.signal, abort!]) : ctrl.signal
+  const onAbort = (): void => ctrl.abort()
+  if (abort && !canUseAny) {
+    abort.addEventListener("abort", onAbort, { once: true })
+  }
   try {
-    const res = await fetch(url, { signal: ctrl.signal })
+    const res = await fetch(url, { signal })
     if (!res.ok) return false
     if (runtime === "llama.cpp") {
       const body = await res.json().catch(() => null) as { status?: string } | null
@@ -33,7 +41,25 @@ export async function probeHealth(
     return false
   } finally {
     clearTimeout(timer)
+    if (abort && !canUseAny) {
+      abort.removeEventListener("abort", onAbort)
+    }
   }
+}
+
+function sleepWithAbort(ms: number, abort?: AbortSignal): Promise<void> {
+  if (abort?.aborted) return Promise.resolve()
+  return new Promise(resolve => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      abort?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    abort?.addEventListener("abort", onAbort, { once: true })
+  })
 }
 
 export async function waitForHealthy(
@@ -44,9 +70,11 @@ export async function waitForHealthy(
   const deadline = Date.now() + opts.timeoutMs
   while (Date.now() < deadline) {
     if (opts.abort?.aborted) throw new Error("aborted")
-    if (await probeHealth(runtime, port, opts.intervalMs)) return
-    await new Promise(r => setTimeout(r, opts.intervalMs))
+    if (await probeHealth(runtime, port, opts.intervalMs, opts.abort)) return
+    if (opts.abort?.aborted) throw new Error("aborted")
+    await sleepWithAbort(opts.intervalMs, opts.abort)
   }
+  if (opts.abort?.aborted) throw new Error("aborted")
   throw new Error(
     `${runtime} did not become healthy on port ${port} within ${opts.timeoutMs}ms`
   )

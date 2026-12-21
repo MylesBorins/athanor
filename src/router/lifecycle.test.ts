@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 describe("ingress lifecycle", () => {
   beforeEach(() => {
     vi.resetModules()
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true })))
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      headers: new Headers({ "x-athanor-router": "1" })
+    })))
   })
 
   afterEach(() => {
@@ -89,13 +92,15 @@ describe("ingress lifecycle", () => {
   it("respawns when persisted router pid is live but the health endpoint is not", async () => {
     const fetchMock = vi.fn()
     fetchMock
-      .mockResolvedValueOnce({ ok: false })
-      .mockResolvedValueOnce({ ok: false })
-      .mockResolvedValue({ ok: true })
+      .mockResolvedValueOnce({ ok: false, headers: new Headers() })
+      .mockResolvedValueOnce({ ok: false, headers: new Headers() })
+      .mockResolvedValue({ ok: true, headers: new Headers({ "x-athanor-router": "1" }) })
     vi.stubGlobal("fetch", fetchMock)
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true as never)
     const spawn = vi.fn(() => ({ pid: 4321, unref: vi.fn() }))
     const clearPersistedRouter = vi.fn()
     const savePersistedRouter = vi.fn()
+    let aliveChecks = 0
     vi.doMock("../config/index.js", async () => ({
       DEFAULT_CONFIG: {},
       loadConfig: () => ({ router: { enabled: true, host: "127.0.0.1", port: 40879 } })
@@ -105,7 +110,7 @@ describe("ingress lifecycle", () => {
     }))
     vi.doMock("../supervisor/state.js", async () => ({
       getPersistedRouter: () => ({ pid: 777, host: "127.0.0.1", port: 40879, startedAt: 1 }),
-      pidAlive: () => true,
+      pidAlive: () => ++aliveChecks <= 2,
       clearPersistedRouter,
       savePersistedRouter
     }))
@@ -113,6 +118,7 @@ describe("ingress lifecycle", () => {
 
     const { ensureIngress } = await import("./lifecycle.js")
     await expect(ensureIngress()).resolves.toEqual(expect.objectContaining({ pid: 4321, port: 40879 }))
+    expect(kill).toHaveBeenCalledWith(777, "SIGTERM")
     expect(clearPersistedRouter).toHaveBeenCalled()
     expect(spawn).toHaveBeenCalled()
     expect(savePersistedRouter).toHaveBeenCalledWith(expect.objectContaining({ pid: 4321, port: 40879 }))
@@ -262,8 +268,10 @@ describe("ingress lifecycle", () => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("ECONNREFUSED")
     }))
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true as never)
     const clearPersistedRouter = vi.fn()
     const stopInProcess = vi.fn(async () => {})
+    let aliveChecks = 0
     vi.doMock("../config/index.js", async () => ({
       DEFAULT_CONFIG: {},
       loadConfig: () => ({ router: { enabled: true, host: "127.0.0.1", port: 40879 } })
@@ -272,13 +280,14 @@ describe("ingress lifecycle", () => {
     vi.doMock("../supervisor/reconcile.js", async () => ({ recoverLiveInstances: async () => [] }))
     vi.doMock("../supervisor/state.js", async () => ({
       getPersistedRouter: () => ({ pid: 111, host: "127.0.0.1", port: 40879, startedAt: 1 }),
-      pidAlive: () => true,
+      pidAlive: () => ++aliveChecks <= 2,
       clearPersistedRouter,
       savePersistedRouter: vi.fn()
     }))
 
     const { stopIngressIfIdle } = await import("./lifecycle.js")
     await stopIngressIfIdle(stopInProcess)
+    expect(kill).toHaveBeenCalledWith(111, "SIGTERM")
     expect(clearPersistedRouter).toHaveBeenCalled()
     expect(stopInProcess).toHaveBeenCalled()
   })
@@ -337,5 +346,91 @@ describe("ingress lifecycle", () => {
     const { stopIngressIfIdle } = await import("./lifecycle.js")
     await stopIngressIfIdle(stopInProcess)
     expect(stopInProcess).toHaveBeenCalled()
+  })
+
+  it("rejects 200 /health responses that lack the x-athanor-router header", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, headers: new Headers() })
+      .mockResolvedValue({ ok: true, headers: new Headers({ "x-athanor-router": "1" }) })
+    vi.stubGlobal("fetch", fetchMock)
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true as never)
+    const spawn = vi.fn(() => ({ pid: 9999, unref: vi.fn() }))
+    const clearPersistedRouter = vi.fn()
+    const savePersistedRouter = vi.fn()
+    let aliveChecks = 0
+    vi.doMock("../config/index.js", async () => ({
+      DEFAULT_CONFIG: {},
+      loadConfig: () => ({ router: { enabled: true, host: "127.0.0.1", port: 40879 } })
+    }))
+    vi.doMock("../supervisor/state.js", async () => ({
+      getPersistedRouter: () => ({ pid: 777, host: "127.0.0.1", port: 40879, startedAt: 1 }),
+      pidAlive: () => ++aliveChecks <= 2,
+      clearPersistedRouter,
+      savePersistedRouter
+    }))
+    vi.doMock("child_process", async (importOriginal) => ({ ...await importOriginal() as object, spawn }))
+
+    const { ensureIngress } = await import("./lifecycle.js")
+    const router = await ensureIngress()
+    expect(kill).toHaveBeenCalledWith(777, "SIGTERM")
+    expect(clearPersistedRouter).toHaveBeenCalled()
+    expect(spawn).toHaveBeenCalled()
+    expect(router?.pid).toBe(9999)
+  })
+
+  it("stops and respawns persisted router when config host or port changed", async () => {
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true as never)
+    const spawn = vi.fn(() => ({ pid: 8888, unref: vi.fn() }))
+    const clearPersistedRouter = vi.fn()
+    const savePersistedRouter = vi.fn()
+    let aliveChecks = 0
+    vi.doMock("../config/index.js", async () => ({
+      DEFAULT_CONFIG: {},
+      loadConfig: () => ({ router: { enabled: true, host: "127.0.0.1", port: 40900 } })
+    }))
+    vi.doMock("../supervisor/state.js", async () => ({
+      getPersistedRouter: () => ({ pid: 777, host: "127.0.0.1", port: 40879, startedAt: 1 }),
+      pidAlive: () => ++aliveChecks <= 2,
+      clearPersistedRouter,
+      savePersistedRouter
+    }))
+    vi.doMock("child_process", async (importOriginal) => ({ ...await importOriginal() as object, spawn }))
+
+    const { ensureIngress } = await import("./lifecycle.js")
+    const router = await ensureIngress()
+    expect(kill).toHaveBeenCalledWith(777, "SIGTERM")
+    expect(clearPersistedRouter).toHaveBeenCalled()
+    expect(spawn).toHaveBeenCalled()
+    expect(router).toEqual(expect.objectContaining({ pid: 8888, port: 40900 }))
+  })
+
+  it("kills spawned child pid if waitForRouterHealthy times out", async () => {
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, headers: new Headers() })))
+      const kill = vi.spyOn(process, "kill").mockImplementation(() => true as never)
+      const spawn = vi.fn(() => ({ pid: 4321, unref: vi.fn() }))
+      let aliveChecks = 0
+      vi.doMock("../config/index.js", async () => ({
+        DEFAULT_CONFIG: {},
+        loadConfig: () => ({ router: { enabled: true, host: "127.0.0.1", port: 40879 } })
+      }))
+      vi.doMock("../supervisor/state.js", async () => ({
+        getPersistedRouter: () => undefined,
+        pidAlive: () => ++aliveChecks <= 1,
+        clearPersistedRouter: vi.fn(),
+        savePersistedRouter: vi.fn()
+      }))
+      vi.doMock("child_process", async (importOriginal) => ({ ...await importOriginal() as object, spawn }))
+
+      const { ensureIngress } = await import("./lifecycle.js")
+      await Promise.all([
+        expect(ensureIngress()).rejects.toThrow("router did not become healthy"),
+        vi.advanceTimersByTimeAsync(11_000)
+      ])
+      expect(kill).toHaveBeenCalledWith(4321, "SIGTERM")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -1,5 +1,8 @@
-import { execFileSync } from "child_process"
+import { execFile, execFileSync } from "child_process"
 import * as os from "os"
+import { promisify } from "util"
+
+const execFileAsync = promisify(execFile)
 
 export interface ProcStats {
   pid: number
@@ -48,6 +51,21 @@ export function sampleProcessStats(pids: number[]): Map<number, ProcStats> {
   if (validPids.length === 0) return new Map()
   try {
     const stdout = execFileSync(
+      "ps",
+      ["-p", validPids.join(","), "-o", "pid=,%cpu=,rss="],
+      { encoding: "utf8", timeout: 1500 }
+    )
+    return parseProcStats(stdout)
+  } catch {
+    return new Map()
+  }
+}
+
+export async function sampleProcessStatsAsync(pids: number[]): Promise<Map<number, ProcStats>> {
+  const validPids = pids.filter(pid => Number.isInteger(pid) && pid > 0)
+  if (validPids.length === 0) return new Map()
+  try {
+    const { stdout } = await execFileAsync(
       "ps",
       ["-p", validPids.join(","), "-o", "pid=,%cpu=,rss="],
       { encoding: "utf8", timeout: 1500 }

@@ -234,6 +234,30 @@ describe("pi sync", () => {
     expect(settings.theme).toBe("dark")
   })
 
+  it("preserves non-athanor defaultProvider when syncing with running instances but no activeDefault", async () => {
+    fs.mkdirSync(path.dirname(PI_SETTINGS), { recursive: true })
+    fs.writeFileSync(PI_SETTINGS, JSON.stringify({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-sonnet-4-20250514"
+    }))
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [
+        { id: "mlx-community/A", slug: "a", path: "/cache/a", runtime: "mlx",
+          source: { type: "hf", repo: "mlx-community/A" }, port: 8081,
+          publish: true, piAlias: "a", addedAt: 0 }
+      ]
+    }))
+    const { syncPi } = await import("./pi.js")
+    const inst = {
+      id: "mlx-community/A", slug: "a", runtime: "mlx" as const, port: 8081,
+      pid: 123, startedAt: 0, status: "running" as const, logFile: "/tmp/a.log"
+    }
+    syncPi({ instances: [inst] })
+    const settings = JSON.parse(fs.readFileSync(PI_SETTINGS, "utf8"))
+    expect(settings.defaultProvider).toBe("anthropic")
+    expect(settings.defaultModel).toBe("claude-sonnet-4-20250514")
+  })
+
   it("clears stale athanor defaults when the referenced provider or model is no longer emitted", async () => {
     fs.mkdirSync(path.dirname(PI_SETTINGS), { recursive: true })
     fs.writeFileSync(PI_SETTINGS, JSON.stringify({

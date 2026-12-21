@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from "vitest"
+import { promisify } from "util"
 import {
   parseProcStats,
   parseCompletionStats,
   parseVmStat,
   sampleProcessStats,
+  sampleProcessStatsAsync,
   sampleSystemStats,
   _resetMetricsState,
   updateLiveRouterStats,
@@ -12,8 +14,30 @@ import {
 } from "./metrics.js"
 
 const execFileSyncMock = vi.fn()
+const execFileMock = vi.fn()
 vi.mock("child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("child_process")>()
+  const execFileWrapper = Object.assign(
+    (file: any, args: any, opts: any, cb: any) => {
+      if (execFileMock.getMockImplementation()) {
+        return execFileMock(file, args, opts, cb)
+      }
+      return actual.execFile(file, args, opts, cb)
+    },
+    {
+      [promisify.custom]: (file: any, args: any, opts: any) => {
+        if (execFileMock.getMockImplementation()) {
+          return new Promise((resolve, reject) => {
+            execFileMock(file, args, opts, (err: Error | null, stdout: string, stderr: string) => {
+              if (err) reject(err)
+              else resolve({ stdout, stderr })
+            })
+          })
+        }
+        return promisify(actual.execFile)(file, args, opts)
+      }
+    }
+  )
   return {
     ...actual,
     execFileSync: (file: any, args: any, opts: any) => {
@@ -21,7 +45,8 @@ vi.mock("child_process", async (importOriginal) => {
         return execFileSyncMock(file, args, opts)
       }
       return actual.execFileSync(file, args, opts)
-    }
+    },
+    execFile: execFileWrapper
   }
 })
 
@@ -280,6 +305,34 @@ describe("sampleProcessStats", () => {
     })
     const stats = sampleSystemStats()
     expect(stats.totalMemBytes).toBeGreaterThan(0)
+  })
+})
+
+describe("sampleProcessStatsAsync", () => {
+  beforeEach(() => {
+    execFileMock.mockReset()
+  })
+
+  it("returns empty map when pids array has no valid pids", async () => {
+    expect(await sampleProcessStatsAsync([])).toEqual(new Map())
+    expect(await sampleProcessStatsAsync([-1, 0, NaN])).toEqual(new Map())
+  })
+
+  it("calls async execFile ps and parses stats for valid pids", async () => {
+    execFileMock.mockImplementation((_file: any, _args: any, _opts: any, cb: any) => {
+      cb(null, "12345 22.5 204800\n", "")
+    })
+    const result = await sampleProcessStatsAsync([12345])
+    expect(execFileMock).toHaveBeenCalled()
+    expect(result.get(12345)).toEqual({ pid: 12345, cpuPct: 22.5, rssBytes: 204800 * 1024 })
+  })
+
+  it("returns empty map if async execFile fails", async () => {
+    execFileMock.mockImplementation((_file: any, _args: any, _opts: any, cb: any) => {
+      cb(new Error("ps failed"), "", "")
+    })
+    const result = await sampleProcessStatsAsync([12345])
+    expect(result.size).toBe(0)
   })
 })
 
