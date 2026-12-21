@@ -15,6 +15,7 @@ export interface ConfirmModalProps {
   onConfirm: () => void
   onCancel: () => void
   width?: number
+  embedded?: boolean
 }
 
 interface ButtonSpan {
@@ -29,7 +30,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   cancelLabel: _cancelLabel = "cancel",
   onConfirm,
   onCancel,
-  width = 64
+  width = 64,
+  embedded = true
 }) => {
   const { stdin, setRawMode, isRawModeSupported } = useStdin()
   const { stdout } = useStdout()
@@ -41,6 +43,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   const leftPadRef = useRef(0)
   const topPadRef = useRef(0)
   const widthRef = useRef(width)
+  const onConfirmRef = useRef(onConfirm)
+  onConfirmRef.current = onConfirm
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
 
   useInput((input, key) => {
     if (Date.now() - lastMouseAtRef.current < 20) return
@@ -62,7 +68,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     setRawMode(true)
     const enable = "\x1b[?1000h\x1b[?1006h"
     const disable = "\x1b[?1006l\x1b[?1000l"
-    stdout.write(enable)
+    if (!embedded) stdout.write(enable)
 
     const handler = (data: Buffer): void => {
       const s = data.toString("utf8")
@@ -85,12 +91,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         const cancel = cancelSpanRef.current
         if (modalX >= confirm.start && modalX <= confirm.end) {
           setSelectedButton("confirm")
-          onConfirm()
+          onConfirmRef.current()
           continue
         }
         if (modalX >= cancel.start && modalX <= cancel.end) {
           setSelectedButton("cancel")
-          onCancel()
+          onCancelRef.current()
         }
       }
       if (sawMouse) lastMouseAtRef.current = Date.now()
@@ -101,6 +107,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     const cleanup = (): void => {
       if (cleaned) return
       cleaned = true
+      if (embedded) return
       try { stdout.write(disable) } catch { /* stdout may be closed */ }
     }
     process.on("exit", cleanup)
@@ -109,7 +116,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       process.off("exit", cleanup)
       cleanup()
     }
-  }, [stdin, stdout, setRawMode, isRawModeSupported, onConfirm, onCancel])
+  }, [stdin, stdout, setRawMode, isRawModeSupported, embedded])
 
   const innerWidth = Math.max(24, width - 4)
   const confirmText = ` Delete `

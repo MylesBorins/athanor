@@ -28,7 +28,7 @@ export interface ModelActions {
   toggleStartStop: () => Promise<void>
   restart: () => Promise<void>
   toggleExpose: () => void
-  deleteEntry: () => void
+  deleteEntry: (target?: ModelEntry) => void
   rescan: () => void
   killSelected: () => Promise<void>
 }
@@ -81,13 +81,14 @@ export function useModelActions(deps: ModelActionDeps): ModelActions {
     setMessage(`${selected.slug} ${next ? "exposed" : "hidden"}`)
   }, [selected, setModels, setMessage])
 
-  const deleteEntry = useCallback(() => {
-    if (!selected) return
-    if (instMap.get(selected.id)) { setMessage("stop it first before deleting"); return }
+  const deleteEntry = useCallback((target?: ModelEntry) => {
+    const entry = target ?? selected
+    if (!entry) return
+    if (instMap.get(entry.id)) { setMessage("stop it first before deleting"); return }
     try {
-      deleteModelFromDisk(selected.id)
+      deleteModelFromDisk(entry.id)
       setModels(listModels())
-      setMessage(`deleted ${selected.slug} from disk`)
+      setMessage(`deleted ${entry.slug} from disk`)
     } catch (err) {
       setModels(listModels())
       setMessage(`error: ${errMsg(err)}`)

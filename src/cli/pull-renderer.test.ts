@@ -224,5 +224,29 @@ describe("makeCliPullRenderer", () => {
       const lastCall = writeCalls[writeCalls.length - 1]
       expect(lastCall?.length).toBeLessThanOrEqual(26) // clamped to width
     })
+
+    it("clamps progress fraction when done exceeds total across mixed known and unknown totals", () => {
+      const renderer = makeCliPullRenderer()
+      renderer.onEvent({
+        type: "end",
+        file: "known.bin",
+        done: 100,
+        total: 100,
+        unit: "B"
+      })
+      renderer.onEvent({
+        type: "progress",
+        file: "unknown.bin",
+        done: 500,
+        total: null,
+        rate: 200,
+        elapsed: 2,
+        unit: "B"
+      })
+
+      expect(() => renderer.finish()).not.toThrow()
+      const output = writeCalls.join("")
+      expect(output).toContain("100.0%")
+    })
   })
 })

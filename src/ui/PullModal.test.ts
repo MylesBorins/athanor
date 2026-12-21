@@ -316,4 +316,73 @@ describe("PullModal", () => {
     expect(onDone).toHaveBeenCalledWith("pull failed: string error message")
     app.unmount()
   })
+
+  it("starts in file stage without auto-pulling when autoStart is false", async () => {
+    const mockPull = vi.fn(async (_opts: unknown) => ({ entry: { slug: "edited-gguf", port: 8082 } }))
+    vi.doMock("../pull/hf.js", () => ({ pull: mockPull }))
+
+    const onDone = vi.fn()
+    const onCancel = vi.fn()
+    const { PullModal } = await import("./PullModal.js")
+
+    const stream = new PassThrough()
+    const app = ink.render(
+      React.createElement(PullModal, {
+        onDone,
+        onCancel,
+        initialRepo: "unsloth/Qwen3-GGUF",
+        initialFile: "q4.gguf",
+        autoStart: false,
+        initialError: "pull failed: Multiple GGUF files in unsloth/Qwen3-GGUF"
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false }
+    )
+    await new Promise(r => setTimeout(r, 40))
+
+    // Must not auto-start
+    expect(mockPull).not.toHaveBeenCalled()
+
+    // User can edit the filename and press Enter to start
+    getHandler()("", { backspace: true })
+    getHandler()("x", {})
+    await new Promise(r => setTimeout(r, 20))
+    getHandler()("", { return: true })
+    await new Promise(r => setTimeout(r, 40))
+
+    expect(mockPull).toHaveBeenCalledTimes(1)
+    expect(mockPull.mock.calls[0]?.[0]).toMatchObject({
+      repo: "unsloth/Qwen3-GGUF",
+      file: "q4.ggux"
+    })
+    app.unmount()
+  })
+
+  it("calls onCancel on Escape when no pull is actively running", async () => {
+    vi.doMock("../pull/hf.js", () => ({
+      pull: vi.fn(async () => {
+        throw new Error("boom")
+      })
+    }))
+
+    const onDone = vi.fn()
+    const onCancel = vi.fn()
+    const { PullModal } = await import("./PullModal.js")
+
+    const stream = new PassThrough()
+    const app = ink.render(
+      React.createElement(PullModal, {
+        onDone,
+        onCancel,
+        initialRepo: "mlx-community/Qwen3"
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false }
+    )
+    await new Promise(r => setTimeout(r, 40))
+
+    // Pull has settled (abortRef cleared) while modal stays mounted in "running" stage
+    expect(onDone).toHaveBeenCalledWith("pull failed: boom")
+    getHandler()("", { escape: true })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    app.unmount()
+  })
 })

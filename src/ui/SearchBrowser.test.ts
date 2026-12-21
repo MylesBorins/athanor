@@ -824,4 +824,226 @@ describe("SearchBrowser", () => {
     expect(onExit).not.toHaveBeenCalled()
     app.unmount()
   })
+
+  it("ignores SearchBrowser keypresses during manual-pull and downloads modes and resets PullModal on multi-GGUF failure", async () => {
+    const mockResults: SearchResult[] = [
+      {
+        id: "unsloth/Qwen3-GGUF",
+        runtime: "llama.cpp",
+        downloads: 8200,
+        likes: 120,
+        sizeBytes: 12 * 1024 * 1024 * 1024,
+        lastModified: new Date().toISOString(),
+        tags: ["gguf"]
+      }
+    ]
+
+    vi.doMock("../search/hf.js", async () => {
+      const actual: any = await vi.importActual("../search/hf.js")
+      return {
+        ...actual,
+        searchModelsPage: vi.fn(async () => ({ results: mockResults })),
+        enrichSelectionHint: vi.fn(async () => ({
+          runtime: "llama.cpp",
+          defaultFile: "model-q4.gguf",
+          ggufSelectableCount: 2,
+          ggufCandidates: [
+            { name: "model-q4.gguf", sizeBytes: 10 * 1024 * 1024 * 1024 },
+            { name: "model-q8.gguf", sizeBytes: 20 * 1024 * 1024 * 1024 }
+          ]
+        }))
+      }
+    })
+
+    const onExit = vi.fn()
+    const { SearchBrowser } = await import("./SearchBrowser.js")
+
+    const stream = new PassThrough()
+    const app = ink.render(
+      React.createElement(SearchBrowser, {
+        initialQuery: "qwen",
+        onExit,
+        embedded: true
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false }
+    )
+    await new Promise(r => setTimeout(r, 60))
+
+    // Enter inspect mode, then 'f' -> manual-pull with autoStart: false
+    getHandler()("", { return: true })
+    await new Promise(r => setTimeout(r, 30))
+    getHandler()("f", {})
+    await new Promise(r => setTimeout(r, 30))
+
+    expect(lastPullModalProps).not.toBeNull()
+    expect(lastPullModalProps.autoStart).toBe(false)
+    expect(lastPullModalProps.initialRepo).toBe("unsloth/Qwen3-GGUF")
+
+    // Pressing 'q' in manual-pull must NOT call onExit
+    getHandler()("q", {})
+    expect(onExit).not.toHaveBeenCalled()
+
+    // Multi-GGUF error resets PullModal with autoStart: false, empty file, and initialError
+    lastPullModalProps.onDone("pull failed: Multiple GGUF files in unsloth/Qwen3-GGUF")
+    await new Promise(r => setTimeout(r, 30))
+    expect(lastPullModalProps.autoStart).toBe(false)
+    expect(lastPullModalProps.initialFile).toBe("")
+    expect(lastPullModalProps.initialError).toBe("pull failed: Multiple GGUF files in unsloth/Qwen3-GGUF")
+
+    // Cancel back to browse
+    lastPullModalProps.onCancel()
+    await new Promise(r => setTimeout(r, 30))
+
+    // Pressing 'p' without onQueueDownload opens downloads mode; 'q' must be ignored by SearchBrowser
+    getHandler()("p", {})
+    await new Promise(r => setTimeout(r, 30))
+    getHandler()("q", {})
+    expect(onExit).not.toHaveBeenCalled()
+
+    app.unmount()
+  })
+
+  it("discards stale loadMore responses after filter change, does not retry failed background hints, and preserves selectedFileIdx", async () => {
+    let resolvePage2!: (v: any) => void
+    let enrichCallsForFailed = 0
+    let resolveBackgroundHint!: (v: any) => void
+
+    const page1Any: SearchResult[] = [
+      {
+        id: "unsloth/First-GGUF",
+        runtime: "llama.cpp",
+        downloads: 5000,
+        likes: 100,
+        lastModified: new Date().toISOString(),
+        tags: ["gguf"]
+      },
+      {
+        id: "unsloth/Second-GGUF",
+        runtime: "llama.cpp",
+        downloads: 4000,
+        likes: 90,
+        lastModified: new Date().toISOString(),
+        tags: ["gguf"]
+      },
+      {
+        id: "unsloth/Broken-GGUF",
+        runtime: "llama.cpp",
+        downloads: 3000,
+        likes: 50,
+        lastModified: new Date().toISOString(),
+        tags: ["gguf"]
+      }
+    ]
+
+    const page1Mlx: SearchResult[] = [
+      {
+        id: "mlx-community/Fresh-MLX",
+        runtime: "mlx",
+        downloads: 9000,
+        likes: 200,
+        sizeBytes: 5 * 1024 * 1024 * 1024,
+        lastModified: new Date().toISOString(),
+        tags: ["mlx"]
+      }
+    ]
+
+    vi.doMock("../search/hf.js", async () => {
+      const actual: any = await vi.importActual("../search/hf.js")
+      return {
+        ...actual,
+        searchModelsPage: vi.fn(async (params: any, cur?: any) => {
+          if (cur) {
+            return new Promise(resolve => { resolvePage2 = resolve })
+          }
+          if (params.filter === "mlx") {
+            return { results: page1Mlx, cursor: undefined }
+          }
+          return { results: page1Any, cursor: { llama: "p2" } }
+        }),
+        enrichSelectionHint: vi.fn(async (r: SearchResult) => {
+          if (r.id === "unsloth/First-GGUF") {
+            return {
+              runtime: "llama.cpp" as const,
+              defaultFile: "q4.gguf",
+              ggufSelectableCount: 2,
+              ggufCandidates: [
+                { name: "q4.gguf", sizeBytes: 4 * 1024 ** 3 },
+                { name: "q8.gguf", sizeBytes: 8 * 1024 ** 3 }
+              ]
+            }
+          }
+          if (r.id === "unsloth/Second-GGUF") {
+            return new Promise(resolve => { resolveBackgroundHint = resolve })
+          }
+          enrichCallsForFailed++
+          throw new Error("404 not found")
+        })
+      }
+    })
+
+    const onExit = vi.fn()
+    const { SearchBrowser } = await import("./SearchBrowser.js")
+
+    const stream = new PassThrough()
+    const chunks: string[] = []
+    stream.on("data", c => chunks.push(c.toString()))
+
+    const app = ink.render(
+      React.createElement(SearchBrowser, {
+        initialQuery: "race-test",
+        initialFilter: "any",
+        onExit,
+        embedded: true
+      }),
+      { stdout: stream as any, stderr: stream as any, patchConsole: false }
+    )
+    await new Promise(r => setTimeout(r, 80))
+
+    // Enter inspect mode on First-GGUF and select the 2nd GGUF option (q8.gguf)
+    getHandler()("", { return: true })
+    await new Promise(r => setTimeout(r, 30))
+    getHandler()("j", {})
+    await new Promise(r => setTimeout(r, 30))
+
+    // Now resolve the background hint for Second-GGUF — must NOT reset selectedFileIdx back to q4.gguf
+    chunks.length = 0
+    resolveBackgroundHint({
+      runtime: "llama.cpp",
+      defaultFile: "sec-q4.gguf",
+      ggufSelectableCount: 1,
+      ggufCandidates: [{ name: "sec-q4.gguf", sizeBytes: 5 * 1024 ** 3 }]
+    })
+    await new Promise(r => setTimeout(r, 50))
+    // Failed repo must have been attempted only once (not retried after batch update)
+    expect(enrichCallsForFailed).toBe(1)
+
+    // Press 'f' to open manual-pull; chosen file should still be q8.gguf (not reset to q4.gguf)
+    getHandler()("f", {})
+    await new Promise(r => setTimeout(r, 30))
+    expect(lastPullModalProps?.initialFile).toBe("q8.gguf")
+    lastPullModalProps.onCancel()
+    await new Promise(r => setTimeout(r, 30))
+
+    // Switch filter from "any" to "mlx" while page 2 of "any" is still in flight
+    getHandler()("f", {})
+    await new Promise(r => setTimeout(r, 60))
+
+    // Resolve stale page 2 from the previous "any" stream
+    chunks.length = 0
+    resolvePage2({
+      results: [{
+        id: "stale/Old-Stream-Model",
+        runtime: "llama.cpp",
+        downloads: 99999,
+        likes: 999,
+        lastModified: new Date().toISOString(),
+        tags: ["gguf"]
+      }],
+      cursor: undefined
+    })
+    await new Promise(r => setTimeout(r, 60))
+    expect(chunks.join("")).not.toContain("stale/Old-Stream-Model")
+
+    app.unmount()
+  })
 })

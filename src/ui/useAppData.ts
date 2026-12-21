@@ -41,7 +41,6 @@ export function useAppData(opts: UseAppDataOpts): AppDataState {
   const [sys, setSys] = useState<SysStats | undefined>()
   const [instStats, setInstStats] = useState<Map<string, InstanceStats>>(new Map())
   const [watcherReady, setWatcherReady] = useState(false)
-  const [suppressWatcherToast, setSuppressWatcherToast] = useState(true)
   const reconcilingRef = useRef(false)
   const setMessageRef = useRef(setMessage)
   setMessageRef.current = setMessage
@@ -88,7 +87,7 @@ export function useAppData(opts: UseAppDataOpts): AppDataState {
     let suppressInitialBurst = true
     const watcher = startCacheWatcher(added => {
       setModels(sortModelsByRunningThenSlug(listModels(), liveInstances()))
-      if (suppressInitialBurst || suppressWatcherToast) return
+      if (suppressInitialBurst) return
       const names = added.slice(0, 3).map(m => m.slug).join(", ")
       const more = added.length > 3 ? ` +${added.length - 3} more` : ""
       setMessage(`+${added.length} new: ${names}${more}`)
@@ -96,13 +95,12 @@ export function useAppData(opts: UseAppDataOpts): AppDataState {
     const readyTimer = setTimeout(() => {
       suppressInitialBurst = false
       setWatcherReady(true)
-      setSuppressWatcherToast(false)
     }, 4000)
     return () => {
       clearTimeout(readyTimer)
       watcher.stop()
     }
-  }, [setMessage, suppressWatcherToast])
+  }, [setMessage])
 
   const instMap = useMemo(() => new Map(instances.map(i => [i.id, i])), [instances])
 

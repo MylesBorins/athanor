@@ -327,20 +327,24 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
   // Transient status shown in the footer — currently used to confirm
   // a completed or cancelled pull after returning to browse mode.
   const [message, setMessage] = useState<string>("")
-  const [manualPull, setManualPull] = useState<{ repo?: string; file?: string } | null>(null)
+  const [manualPull, setManualPull] = useState<{ repo?: string; file?: string; autoStart?: boolean; error?: string; attempt: number } | null>(null)
   const downloads = useDownloads(msg => setMessage(msg))
   const [selectionHint, setSelectionHint] = useState<SearchSelectionHint | null>(null)
   const [selectionHintsById, setSelectionHintsById] = useState<Record<string, SearchSelectionHint>>({})
+  const selectionHintsByIdRef = useRef<Record<string, SearchSelectionHint>>(selectionHintsById)
+  selectionHintsByIdRef.current = selectionHintsById
+  const attemptedIdsRef = useRef<Set<string>>(new Set())
   const [selectedFileIdx, setSelectedFileIdx] = useState(0)
   // Opaque next-page cursor. Undefined when results are exhausted or
   // we haven't fetched yet (loading covers the latter).
   const [cursor, setCursor] = useState<SearchCursor | undefined>()
 
   // Each (query, filter, sort) triple defines its own paginated
-  // stream; refs let the loadMore callback observe the current cursor
-  // and dedupe set without re-binding on every state update.
-  const cursorRef  = useRef<SearchCursor | undefined>(undefined)
-  const seenIdsRef = useRef<Set<string>>(new Set())
+  // stream; refs let the loadMore callback observe the current cursor,
+  // generation, and dedupe set without re-binding on every state update.
+  const cursorRef     = useRef<SearchCursor | undefined>(undefined)
+  const seenIdsRef    = useRef<Set<string>>(new Set())
+  const requestGenRef = useRef(0)
   useEffect(() => { cursorRef.current = cursor }, [cursor])
 
   // Run a search for the current (query, filter, sort). Results are
@@ -349,8 +353,13 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
   const runKey = `${query}\x00${filter}\x00${sort}`
   useEffect(() => {
     let cancelled = false
+    requestGenRef.current += 1
+    loadingMoreRef.current = false
+    attemptedIdsRef.current = new Set()
+    const cachedHints = loadRepoHintCache()
+    selectionHintsByIdRef.current = cachedHints
     setLoading(true); setLoadingMore(false); setError(null)
-    setResults([]); setCursor(undefined); setSelectionHint(null); setSelectionHintsById(loadRepoHintCache())
+    setResults([]); setCursor(undefined); setSelectionHint(null); setSelectionHintsById(cachedHints)
     cursorRef.current = undefined
     seenIdsRef.current = new Set()
     searchModelsPage({ query, filter, sort })
@@ -392,10 +401,12 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
     if (loadingMoreRef.current) return
     const cur = cursorRef.current
     if (!cur) return
+    const gen = requestGenRef.current
     loadingMoreRef.current = true
     setLoadingMore(true)
     searchModelsPage({ query, filter, sort }, cur)
       .then(p => {
+        if (requestGenRef.current !== gen) return
         const fresh: SearchResult[] = []
         for (const r of p.results) {
           if (seenIdsRef.current.has(r.id)) continue
@@ -405,7 +416,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
         setResults(prev => {
           const merged = prev.concat(fresh)
           const needsSort = filter === "any" || (filter === "mlx" && Boolean(query.trim())) || sort === "size" || sort === "fit"
-          if (sort === "fit") return sortByFit(merged, machine, selectionHintsById)
+          if (sort === "fit") return sortByFit(merged, machine, selectionHintsByIdRef.current)
           return needsSort ? sortByKey(sort, merged) : merged
         })
         // Re-filter after merge
@@ -414,8 +425,15 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
         }
         setCursor(p.cursor)
       })
-      .catch(err => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => { loadingMoreRef.current = false; setLoadingMore(false) })
+      .catch(err => {
+        if (requestGenRef.current !== gen) return
+        setError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (requestGenRef.current !== gen) return
+        loadingMoreRef.current = false
+        setLoadingMore(false)
+      })
   }
 
   const layout = useMemo(() => columnLayout(dims.cols), [dims.cols])
@@ -469,12 +487,13 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
     [results, scrollOff, visibleRows]
   )
 
+  const selectedId = selected?.id
   useEffect(() => {
     let cancelled = false
     setSelectionHint(null)
     setSelectedFileIdx(0)
     if (!selected || selected.runtime !== "llama.cpp") return
-    const cached = selectionHintsById[selected.id]
+    const cached = selectionHintsByIdRef.current[selected.id]
     if (cached) {
       setSelectionHint(cached)
       const defaultIdx = cached.ggufCandidates?.findIndex(c => c.name === cached.defaultFile) ?? -1
@@ -492,7 +511,8 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
       })
       .catch(() => { if (!cancelled) setSelectionHint({ runtime: selected.runtime }) })
     return () => { cancelled = true }
-  }, [selected, selectionHintsById])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId])
 
   // Refs let the mouse-data listener read current state without
   // re-subscribing every render. Each ref mirrors a piece of state
@@ -502,7 +522,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
   const layoutRef = useRef(layout); useEffect(() => { layoutRef.current = layout }, [layout])
   useEffect(() => {
     const targets = results.filter(r => {
-      if (selectionHintsById[r.id]) return false
+      if (selectionHintsByIdRef.current[r.id] || attemptedIdsRef.current.has(r.id)) return false
       if (r.runtime === "llama.cpp") return true
       if (r.runtime === "mlx" && r.sizeBytes === undefined) return true
       return false
@@ -514,6 +534,8 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
     for (let i = 0; i < targets.length; i += limit) batches.push(targets.slice(i, i + limit))
     void (async () => {
       for (const batch of batches) {
+        if (cancelled) return
+        for (const r of batch) attemptedIdsRef.current.add(r.id)
         const settled = await Promise.allSettled(batch.map(async r => {
           if (r.runtime === "llama.cpp") return { id: r.id, hint: await enrichSelectionHint(r) }
           const tree = await fetchRepoTree(r.id)
@@ -523,22 +545,29 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
           return { id: r.id, hint: { runtime: "mlx" as const, ggufTotalSizeBytes: mlxSizeBytes > 0 ? mlxSizeBytes : undefined } }
         }))
         if (cancelled) return
-        setSelectionHintsById(prev => {
-          const next = { ...prev }
-          let changed = false
-          for (const item of settled) {
-            if (item.status !== "fulfilled") continue
-            if (next[item.value.id]) continue
-            saveRepoHint(item.value.id, item.value.hint)
-            next[item.value.id] = item.value.hint
-            changed = true
-          }
-          return changed ? next : prev
-        })
+        const freshHints: Array<{ id: string; hint: SearchSelectionHint }> = []
+        for (const item of settled) {
+          if (item.status !== "fulfilled") continue
+          if (selectionHintsByIdRef.current[item.value.id]) continue
+          saveRepoHint(item.value.id, item.value.hint)
+          freshHints.push(item.value)
+        }
+        if (freshHints.length > 0) {
+          setSelectionHintsById(prev => {
+            const next = { ...prev }
+            let changed = false
+            for (const { id, hint } of freshHints) {
+              if (next[id]) continue
+              next[id] = hint
+              changed = true
+            }
+            return changed ? next : prev
+          })
+        }
       }
     })()
     return () => { cancelled = true }
-  }, [results, selectionHintsById])
+  }, [results])
 
   const scrollRef = useRef(scrollOff); useEffect(() => { scrollRef.current = scrollOff }, [scrollOff])
   const visibleRowsRef = useRef(visibleRows); useEffect(() => { visibleRowsRef.current = visibleRows }, [visibleRows])
@@ -607,6 +636,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
   }, [stdin, stdout, setRawMode, isRawModeSupported, embedded])
 
   useInput((input, key) => {
+    if (mode === "manual-pull" || mode === "downloads") return
     // Mouse sequences arrive as stdin data; Ink may synthesize a lone
     // `escape` from the leading ESC byte. Suppress any useInput fired
     // within a short window of a mouse event, and any chunk that
@@ -655,7 +685,7 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
         return
       }
       if (input === "f" && r.runtime === "llama.cpp") {
-        setManualPull({ repo: r.id, file: chosenFile ?? "" })
+        setManualPull({ repo: r.id, file: chosenFile ?? "", autoStart: false, attempt: 0 })
         setMode("manual-pull")
         return
       }
@@ -707,13 +737,22 @@ export const SearchBrowser: React.FC<SearchBrowserProps> = ({
 
   if (mode === "manual-pull") {
     return <PullModal
+      key={`${manualPull?.repo ?? ""}:${manualPull?.attempt ?? 0}`}
       initialRepo={manualPull?.repo}
       initialFile={manualPull?.file}
+      autoStart={manualPull?.autoStart}
+      initialError={manualPull?.error}
       onDone={msg => {
         const needsFile = msg.startsWith("pull failed: Multiple GGUF files in ")
         setMessage(msg)
         if (needsFile) {
-          setManualPull(prev => ({ repo: prev?.repo, file: "" }))
+          setManualPull(prev => ({
+            repo: prev?.repo,
+            file: "",
+            autoStart: false,
+            error: msg,
+            attempt: (prev?.attempt ?? 0) + 1
+          }))
           setMode("manual-pull")
           return
         }
