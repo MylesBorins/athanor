@@ -1,3 +1,4 @@
+import * as crypto from "crypto"
 import * as fs from "fs"
 import type {
   Formula,
@@ -5,7 +6,7 @@ import type {
   RuntimeFormula,
   RuntimeType
 } from "../types/index.js"
-import { PATHS } from "../config/index.js"
+import { ensureBaseDirs, PATHS } from "../config/index.js"
 
 export type { Formula, Recipe } from "../types/index.js"
 
@@ -76,24 +77,60 @@ export const BUILTIN_FORMULAS: Formula[] = [
 
 export const BUILTINS = BUILTIN_FORMULAS
 
-function parseFormulaFile(filepath: string): Formula[] {
-  if (!fs.existsSync(filepath)) return []
+function atomicWriteFile(filepath: string, data: string): void {
+  const tmp = `${filepath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString("hex")}.tmp`
   try {
-    const parsed = JSON.parse(fs.readFileSync(filepath, "utf8"))
-    const list = Array.isArray(parsed) ? parsed : (parsed?.formulas || parsed?.recipes)
-    if (!Array.isArray(list)) return []
-    return list
-      .filter(r => r && typeof r.name === "string")
-      .map((r): Formula => ({
-        name: r.name,
-        description: typeof r.description === "string" ? r.description : "",
-        mlx: r.mlx && typeof r.mlx === "object" ? r.mlx : undefined,
-        llama: r.llama && typeof r.llama === "object" ? r.llama : undefined,
-        source: "user"
-      }))
+    fs.writeFileSync(tmp, data, "utf8")
+    fs.renameSync(tmp, filepath)
+  } catch (err) {
+    try { fs.unlinkSync(tmp) } catch { /* ignore */ }
+    throw err
+  }
+}
+
+function parseFormulaFileStrict(filepath: string): Formula[] {
+  if (!fs.existsSync(filepath)) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fs.readFileSync(filepath, "utf8"))
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    throw new Error(`Failed to parse formulas file ${filepath}: ${detail}`)
+  }
+  const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? parsed as Record<string, unknown>
+    : null
+  const list = Array.isArray(parsed) ? parsed : (obj?.formulas ?? obj?.recipes)
+  if (!Array.isArray(list)) {
+    throw new Error(`Invalid formulas file ${filepath}: expected an array or { formulas: [...] }`)
+  }
+  return list
+    .filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object" && typeof (r as Record<string, unknown>).name === "string")
+    .map((r): Formula => ({
+      name: r.name as string,
+      description: typeof r.description === "string" ? r.description : "",
+      mlx: r.mlx && typeof r.mlx === "object" ? r.mlx as Formula["mlx"] : undefined,
+      llama: r.llama && typeof r.llama === "object" ? r.llama as Formula["llama"] : undefined,
+      source: "user"
+    }))
+}
+
+function parseFormulaFile(filepath: string): Formula[] {
+  try {
+    return parseFormulaFileStrict(filepath)
   } catch {
     return []
   }
+}
+
+function readUserFormulasStrict(): Formula[] {
+  if (fs.existsSync(PATHS.formulas)) {
+    return parseFormulaFileStrict(PATHS.formulas)
+  }
+  if (fs.existsSync(PATHS.recipes)) {
+    return parseFormulaFileStrict(PATHS.recipes)
+  }
+  return []
 }
 
 export function readUserFormulas(): Formula[] {
@@ -107,9 +144,8 @@ export function readUserFormulas(): Formula[] {
     const legacy = parseFormulaFile(PATHS.recipes)
     if (legacy.length > 0) {
       try {
-        const tmp = PATHS.formulas + ".tmp"
-        fs.writeFileSync(tmp, JSON.stringify(legacy, null, 2), "utf8")
-        fs.renameSync(tmp, PATHS.formulas)
+        ensureBaseDirs()
+        atomicWriteFile(PATHS.formulas, JSON.stringify(legacy, null, 2))
       } catch {
         // Fall back to reading in memory if write fails
       }
@@ -188,7 +224,7 @@ export function formulaToRuntime(
 export const recipeToPreset = formulaToRuntime
 
 export function saveUserFormula(formula: Formula): void {
-  const formulas = readUserFormulas()
+  const formulas = readUserFormulasStrict()
   const idx = formulas.findIndex(r => r.name === formula.name)
   const cleanFormula: Formula = {
     name: formula.name,
@@ -202,20 +238,18 @@ export function saveUserFormula(formula: Formula): void {
   } else {
     formulas.push(cleanFormula)
   }
-  const tmp = PATHS.formulas + ".tmp"
-  fs.writeFileSync(tmp, JSON.stringify(formulas, null, 2), "utf8")
-  fs.renameSync(tmp, PATHS.formulas)
+  ensureBaseDirs()
+  atomicWriteFile(PATHS.formulas, JSON.stringify(formulas, null, 2))
 }
 
 export const saveUserRecipe = saveUserFormula
 
 export function deleteUserFormula(name: string): boolean {
-  const formulas = readUserFormulas()
+  const formulas = readUserFormulasStrict()
   const filtered = formulas.filter(r => r.name !== name)
   if (filtered.length === formulas.length) return false
-  const tmp = PATHS.formulas + ".tmp"
-  fs.writeFileSync(tmp, JSON.stringify(filtered, null, 2), "utf8")
-  fs.renameSync(tmp, PATHS.formulas)
+  ensureBaseDirs()
+  atomicWriteFile(PATHS.formulas, JSON.stringify(filtered, null, 2))
   return true
 }
 

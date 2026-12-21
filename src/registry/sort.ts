@@ -24,8 +24,9 @@ export function compareModelsByRecentUse(
   b: ModelEntry,
   runningIds?: ReadonlySet<string>
 ): number {
-  const byStable = compareModelsByRunningThenSlug(a, b, runningIds)
-  if (byStable !== 0) return byStable
+  const aRunning = runningIds?.has(a.id) ? 1 : 0
+  const bRunning = runningIds?.has(b.id) ? 1 : 0
+  if (aRunning !== bRunning) return bRunning - aRunning
 
   const aLastUsed = a.lastUsedAt ?? 0
   const bLastUsed = b.lastUsedAt ?? 0
@@ -35,7 +36,7 @@ export function compareModelsByRecentUse(
   const bAdded = b.addedAt ?? 0
   if (aAdded !== bAdded) return bAdded - aAdded
 
-  return 0
+  return a.slug.localeCompare(b.slug)
 }
 
 export function sortModelsByRecentUse(

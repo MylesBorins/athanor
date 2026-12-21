@@ -14,7 +14,8 @@ describe("pull registry materialization", () => {
   })
 
   it("re-pull preserves slug, port, and user fields while refreshing mlx capabilities", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "mlx-community/Test-4bit" })),
       inferRuntimeFromRepo: vi.fn(() => "mlx" as const),
       listGgufFiles: vi.fn()
@@ -72,7 +73,8 @@ describe("pull registry materialization", () => {
   })
 
   it("fails instead of materializing the HF cache root when the MLX snapshot path cannot be resolved", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "mlx-community/Test-4bit" })),
       inferRuntimeFromRepo: vi.fn(() => "mlx" as const),
       listGgufFiles: vi.fn()
@@ -96,7 +98,8 @@ describe("pull registry materialization", () => {
   })
 
   it("uses the concrete downloaded MLX snapshot path instead of falling back to refs/main", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "mlx-community/Test-4bit" })),
       inferRuntimeFromRepo: vi.fn(() => "mlx" as const),
       listGgufFiles: vi.fn()
@@ -120,7 +123,8 @@ describe("pull registry materialization", () => {
   })
 
   it("throws error when runtime cannot be inferred", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "unknown/Repo" })),
       inferRuntimeFromRepo: vi.fn(() => null),
       listGgufFiles: vi.fn()
@@ -132,7 +136,8 @@ describe("pull registry materialization", () => {
   })
 
   it("auto-picks single GGUF file when --file is omitted", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "author/Llama-GGUF" })),
       inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
       listGgufFiles: vi.fn(() => [{ rfilename: "single-model.gguf" }])
@@ -153,7 +158,8 @@ describe("pull registry materialization", () => {
   })
 
   it("throws error listing available files when multiple GGUFs exist and --file is omitted", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "author/Multi-GGUF" })),
       inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
       listGgufFiles: vi.fn(() => [
@@ -168,7 +174,8 @@ describe("pull registry materialization", () => {
   })
 
   it("pulls all sibling shards for split GGUFs and optional mmproj when requested", async () => {
-    vi.doMock("./api.js", () => ({
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "unsloth/Qwen4-35B-A3B-GGUF" })),
       inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
       listGgufFiles: vi.fn(() => [
@@ -195,6 +202,55 @@ describe("pull registry materialization", () => {
         "mmproj-BF16.gguf"
       ]
     }))
+  })
+
+  it("groups and pulls 4-digit GGUF shards without colliding different totals", async () => {
+    vi.doMock("./api.js", async (importOriginal) => {
+      const actual: any = await importOriginal()
+      return {
+        ...actual,
+        fetchRepoInfo: vi.fn(async () => ({ id: "author/FourDigit-GGUF" })),
+        inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
+        listGgufFiles: vi.fn(() => [
+          { rfilename: "Model-Q4_K_M-0001-of-0002.gguf" },
+          { rfilename: "Model-Q4_K_M-0002-of-0002.gguf" }
+        ])
+      }
+    })
+    const runHfDownload = vi.fn(async () => "/cache/llama/author--FourDigit-GGUF")
+    vi.doMock("./download.js", () => ({
+      runHfDownload,
+      resolveMlxSnapshot: vi.fn()
+    }))
+
+    const mod = await import("./hf.js")
+    const pulled = await mod.pull({ repo: "author/FourDigit-GGUF" })
+
+    expect(pulled.entry.id).toBe("author/FourDigit-GGUF:Model-Q4_K_M-0001-of-0002.gguf")
+    expect(runHfDownload).toHaveBeenCalledWith(expect.objectContaining({
+      file: "Model-Q4_K_M-0001-of-0002.gguf",
+      allowPatterns: [
+        "Model-Q4_K_M-0001-of-0002.gguf",
+        "Model-Q4_K_M-0002-of-0002.gguf"
+      ]
+    }))
+  })
+
+  it("rejects invalid repo ids and traversal file arguments before fetching", async () => {
+    const fetchRepoInfo = vi.fn()
+    vi.doMock("./api.js", async (importOriginal) => {
+      const actual: any = await importOriginal()
+      return {
+        ...actual,
+        fetchRepoInfo
+      }
+    })
+
+    const mod = await import("./hf.js")
+    await expect(mod.pull({ repo: "../escape" })).rejects.toThrow(/Invalid Hugging Face repo id/)
+    await expect(mod.pull({ repo: "a/b/c" })).rejects.toThrow(/Invalid Hugging Face repo id/)
+    await expect(mod.pull({ repo: "org/repo", file: "../../etc/passwd" })).rejects.toThrow(/Invalid file path/)
+    expect(fetchRepoInfo).not.toHaveBeenCalled()
   })
 })
 

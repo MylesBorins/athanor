@@ -371,7 +371,7 @@ describe("searchModelsPage", () => {
   it("paginates mlx and gguf streams independently for filter='any'", async () => {
     mockFetchWithLink(url => {
       if (url.includes("filter=mlx") && !url.includes("cursor")) {
-        return { body: [{ id: "m/1", tags: ["mlx"] }], next: "https://x/?cursor=MLX2" }
+        return { body: [{ id: "m/1", tags: ["mlx"] }], next: "https://huggingface.co/api/models?cursor=MLX2" }
       }
       if (url.includes("filter=gguf") && !url.includes("cursor")) {
         return { body: [{ id: "g/1", tags: ["gguf"] }] }
@@ -382,7 +382,7 @@ describe("searchModelsPage", () => {
       return { body: [] }
     })
     const p1 = await searchModelsPage({ filter: "any" })
-    expect(p1.cursor?.mlx).toBe("https://x/?cursor=MLX2")
+    expect(p1.cursor?.mlx).toBe("https://huggingface.co/api/models?cursor=MLX2")
     expect(p1.cursor?.gguf).toBeUndefined()
     const p2 = await searchModelsPage({ filter: "any" }, p1.cursor)
     expect(p2.results.map(r => r.id)).toEqual(["m/2"])
@@ -416,13 +416,13 @@ describe("searchModelsPage", () => {
       if (url.includes("filter=mlx") && !url.includes("cursor")) {
         return {
           body: [{ id: "mlx-community/Q-4bit", tags: ["mlx"], downloads: 100 }],
-          next: "https://x/?cursor=MLX2"
+          next: "https://huggingface.co/api/models?cursor=MLX2"
         }
       }
       if (!url.includes("filter=") && !url.includes("cursor")) {
         return {
           body: [{ id: "unsloth/Q-MLX-4bit", tags: ["safetensors"], downloads: 250 }],
-          next: "https://x/?cursor=RAW2"
+          next: "https://huggingface.co/api/models?cursor=RAW2"
         }
       }
       if (url.includes("cursor=MLX2")) {
@@ -435,7 +435,10 @@ describe("searchModelsPage", () => {
     })
     const p1 = await searchModelsPage({ filter: "mlx", query: "qwen4" })
     expect(p1.results.map(r => r.id)).toEqual(["unsloth/Q-MLX-4bit", "mlx-community/Q-4bit"])
-    expect(p1.cursor).toEqual({ one: "https://x/?cursor=MLX2", raw: "https://x/?cursor=RAW2" })
+    expect(p1.cursor).toEqual({
+      one: "https://huggingface.co/api/models?cursor=MLX2",
+      raw: "https://huggingface.co/api/models?cursor=RAW2"
+    })
 
     const p2 = await searchModelsPage({ filter: "mlx", query: "qwen4" }, p1.cursor)
     expect(p2.results.map(r => r.id)).toEqual(["unsloth/Q-MLX-8bit", "mlx-community/Q-6bit"])
@@ -457,6 +460,43 @@ describe("searchModelsPage", () => {
     })
     const p = await searchModelsPage({ filter: "mlx", query: "unsloth/Qwen4-35B-A3B-MLX-4bit" })
     expect(p.results.map(r => r.id)).toEqual(["unsloth/Qwen4-35B-A3B-MLX-4bit"])
+  })
+
+  it("ignores Link rel=next URLs outside https://huggingface.co/api/models", async () => {
+    mockFetchWithLink(() => ({
+      body: [{ id: "a/b", tags: ["mlx"] }],
+      next: "https://evil.example/api/models?cursor=LEAK"
+    }))
+    const p1 = await searchModelsPage({ filter: "mlx" })
+    expect(p1.cursor).toBeUndefined()
+
+    mockFetchWithLink(() => ({
+      body: [{ id: "a/b", tags: ["mlx"] }],
+      next: "https://huggingface.co/api/whoami-v2"
+    }))
+    const p2 = await searchModelsPage({ filter: "mlx" })
+    expect(p2.cursor).toBeUndefined()
+  })
+
+  it("filters non-string tags and passes AbortSignal timeout to fetch", async () => {
+    let seenSignal: AbortSignal | undefined
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined
+      return new Response(JSON.stringify([
+        { id: "a/b", tags: ["mlx", 123, null, { bad: true }, "license:mit"] }
+      ]), { status: 200, headers: { "Content-Type": "application/json" } })
+    }))
+    const res = await searchModels({ filter: "mlx" })
+    expect(res[0]?.tags).toEqual(["mlx", "license:mit"])
+    expect(res[0]?.license).toBe("mit")
+    expect(seenSignal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("skips exact repo lookup for invalid traversal repo ids", async () => {
+    const calls: string[] = []
+    mockFetch(url => { calls.push(url); return [] })
+    await searchModels({ filter: "mlx", query: "../etc" })
+    expect(calls.some(u => u.includes("/api/models/.."))).toBe(false)
   })
 })
 

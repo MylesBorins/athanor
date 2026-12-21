@@ -442,4 +442,110 @@ describe("discovery scanner metadata helpers", () => {
       athanorDefault: "high"
     })
   })
+
+  it("groups 4-digit GGUF shards and separates shard sets with different totals", () => {
+    const repoDir = path.join(tmp, "org--FourDigit-GGUF")
+    fs.mkdirSync(repoDir, { recursive: true })
+    const s1 = path.join(repoDir, "Model-Q4_K_M-0001-of-0002.gguf")
+    const s2 = path.join(repoDir, "Model-Q4_K_M-0002-of-0002.gguf")
+    fs.writeFileSync(s1, Buffer.from("shard-one"))
+    fs.writeFileSync(s2, Buffer.from("shard-two-extra"))
+
+    const prevConfig = fs.existsSync(PATHS.config)
+      ? fs.readFileSync(PATHS.config, "utf8")
+      : null
+    fs.writeFileSync(PATHS.config, JSON.stringify({
+      modelDirs: { mlx: path.join(tmp, "mlx-empty"), llama: tmp }
+    }))
+
+    try {
+      const models = scanModels()
+      expect(models).toHaveLength(1)
+      expect(models[0]!.path).toBe(s1)
+      expect(models[0]!.sizeBytes).toBe(fs.statSync(s1).size + fs.statSync(s2).size)
+    } finally {
+      if (prevConfig === null) {
+        try { fs.unlinkSync(PATHS.config) } catch { /* absent */ }
+      } else {
+        fs.writeFileSync(PATHS.config, prevConfig)
+      }
+    }
+  })
+
+  it("parseGgufHeader skips string arrays >256 KiB via cursor and reads signed integers accurately", async () => {
+    const { parseGgufHeader } = await import("./scanner.js")
+    const ggufFile = path.join(tmp, "large-header.gguf")
+
+    const encodeKey = (key: string): Buffer => {
+      const kb = Buffer.from(key, "utf8")
+      const lb = Buffer.alloc(8)
+      lb.writeBigUInt64LE(BigInt(kb.length))
+      return Buffer.concat([lb, kb])
+    }
+    const encodeU32 = (v: number): Buffer => {
+      const b = Buffer.alloc(4)
+      b.writeUInt32LE(v)
+      return b
+    }
+    const encodeStr = (s: string): Buffer => {
+      const sb = Buffer.from(s, "utf8")
+      const lb = Buffer.alloc(8)
+      lb.writeBigUInt64LE(BigInt(sb.length))
+      return Buffer.concat([lb, sb])
+    }
+
+    // Build a string array > 300 KiB (e.g. 2000 tokens of 160 bytes each = ~336 KiB)
+    const tokenCount = 2000
+    const tokenBytes = Buffer.alloc(160, 0x61) // "aaa..."
+    const tokenLenBuf = Buffer.alloc(8)
+    tokenLenBuf.writeBigUInt64LE(BigInt(tokenBytes.length))
+    const tokenEntry = Buffer.concat([tokenLenBuf, tokenBytes])
+    const arrCountBuf = Buffer.alloc(8)
+    arrCountBuf.writeBigUInt64LE(BigInt(tokenCount))
+    const tokensKv = Buffer.concat([
+      encodeKey("tokenizer.ggml.tokens"),
+      encodeU32(9), // ARRAY
+      encodeU32(8), // STRING items
+      arrCountBuf,
+      ...Array.from({ length: tokenCount }, () => tokenEntry)
+    ])
+
+    // Negative signed values for types 1 (INT8), 3 (INT16), 5 (INT32), 11 (INT64)
+    const i8Val = Buffer.alloc(1); i8Val.writeInt8(-3)
+    const i16Val = Buffer.alloc(2); i16Val.writeInt16LE(-120)
+    const i32Val = Buffer.alloc(4); i32Val.writeInt32LE(-4096)
+    const i64Val = Buffer.alloc(8); i64Val.writeBigInt64LE(-5000000000n)
+
+    const kvEntries: Buffer[] = [
+      tokensKv,
+      Buffer.concat([encodeKey("general.architecture"), encodeU32(8), encodeStr("qwen2")]),
+      Buffer.concat([encodeKey("qwen2.context_length"), encodeU32(4), encodeU32(131072)]),
+      Buffer.concat([encodeKey("qwen2.attention.head_count"), encodeU32(4), encodeU32(32)]),
+      Buffer.concat([encodeKey("qwen2.attention.head_count_kv"), encodeU32(4), encodeU32(8)]),
+      Buffer.concat([encodeKey("qwen2.expert_count"), encodeU32(1), i8Val]),
+      Buffer.concat([encodeKey("qwen2.expert_used_count"), encodeU32(3), i16Val]),
+      Buffer.concat([encodeKey("general.parameter_count"), encodeU32(11), i64Val]),
+      // Also verify INT32 negative doesn't break cursor or wrap to unsigned
+      Buffer.concat([encodeKey("custom.neg32"), encodeU32(5), i32Val])
+    ]
+
+    const header = Buffer.alloc(24)
+    header.write("GGUF", 0, "latin1")
+    header.writeUInt32LE(3, 4)
+    header.writeBigUInt64LE(0n, 8)
+    header.writeBigUInt64LE(BigInt(kvEntries.length), 16)
+
+    fs.writeFileSync(ggufFile, Buffer.concat([header, ...kvEntries]))
+
+    const parsed = parseGgufHeader(ggufFile)
+    expect(parsed.architecture).toBe("qwen2")
+    expect(parsed.contextLength).toBe(131072)
+    expect(parsed.headCount).toBe(32)
+    expect(parsed.kvHeadCount).toBe(8)
+    expect(parsed.gqaRatio).toBe(0.25)
+    expect(parsed.expertCount).toBe(-3)
+    expect(parsed.isMoe).toBe(false)
+    expect(parsed.expertUsedCount).toBe(-120)
+    expect(parsed.paramCount).toBe(-5000000000)
+  })
 })

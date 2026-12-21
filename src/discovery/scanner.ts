@@ -3,6 +3,7 @@ import * as path from "path"
 import type { DiscoveredModel, MlxCapability, ModelSource, RuntimeType, ModelCapability, ReasoningEffortCapability } from "../types/index.js"
 import { getModelDirs } from "../config/index.js"
 import { normalizeModelPath } from "../registry/index.js"
+import { ggufShardGroupKey, parseGgufShardFile } from "../registry/gguf-shards.js"
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v)
@@ -180,23 +181,6 @@ export function detectMlxMetadata(snapshotDir: string, fallbackName?: string): P
   } catch {
     return { metadataSource: "file_size_only" }
   }
-}
-
-export interface ParsedGgufShard {
-  prefix: string
-  index: number
-  total: number
-}
-
-export function parseGgufShard(filePathOrName: string): ParsedGgufShard | null {
-  const match = filePathOrName.match(/^(.+)-(\d{5})-of-(\d{5})\.gguf$/i)
-  if (!match) return null
-  const index = Number(match[2])
-  const total = Number(match[3])
-  if (!Number.isInteger(index) || !Number.isInteger(total) || index < 1 || total < 1 || index > total) {
-    return null
-  }
-  return { prefix: match[1]!, index, total }
 }
 
 export function isMmprojGguf(filePathOrName: string): boolean {
@@ -408,96 +392,276 @@ export interface ParsedGgufHeader {
   isMoe?: boolean
 }
 
+const GGUF_FIXED_ITEM_SIZES: Record<number, number> = {
+  0: 1, // UINT8
+  1: 1, // INT8
+  2: 2, // UINT16
+  3: 2, // INT16
+  4: 4, // UINT32
+  5: 4, // INT32
+  6: 4, // FLOAT32
+  7: 1, // BOOL
+  10: 8, // UINT64
+  11: 8, // INT64
+  12: 8 // FLOAT64
+}
+
+class GgufCursor {
+  private readonly buf = Buffer.alloc(64 * 1024)
+  private bufStart = 0
+  private bufLen = 0
+  private offset = 0
+
+  constructor(
+    private readonly fd: number,
+    private readonly fileSize: number
+  ) {}
+
+  get position(): number {
+    return this.offset
+  }
+
+  private ensure(n: number): number | null {
+    if (n < 0 || !Number.isSafeInteger(n) || this.offset + n > this.fileSize) return null
+    if (this.offset >= this.bufStart && this.offset + n <= this.bufStart + this.bufLen) {
+      return this.offset - this.bufStart
+    }
+    if (n > this.buf.length) return null
+    const read = fs.readSync(this.fd, this.buf, 0, this.buf.length, this.offset)
+    this.bufStart = this.offset
+    this.bufLen = read
+    if (read < n) return null
+    return 0
+  }
+
+  skip(n: number): boolean {
+    if (n < 0 || !Number.isSafeInteger(n) || this.offset + n > this.fileSize) return false
+    this.offset += n
+    return true
+  }
+
+  readBytes(n: number): Buffer | null {
+    if (n < 0 || !Number.isSafeInteger(n) || this.offset + n > this.fileSize) return null
+    if (n === 0) return Buffer.alloc(0)
+    if (this.offset >= this.bufStart && this.offset + n <= this.bufStart + this.bufLen) {
+      const start = this.offset - this.bufStart
+      this.offset += n
+      return Buffer.from(this.buf.subarray(start, start + n))
+    }
+    if (n <= this.buf.length) {
+      const start = this.ensure(n)
+      if (start === null) return null
+      this.offset += n
+      return Buffer.from(this.buf.subarray(start, start + n))
+    }
+    const out = Buffer.alloc(n)
+    const read = fs.readSync(this.fd, out, 0, n, this.offset)
+    if (read < n) return null
+    this.offset += n
+    return out
+  }
+
+  readUInt8(): number | null {
+    const pos = this.ensure(1)
+    if (pos === null) return null
+    this.offset += 1
+    return this.buf.readUInt8(pos)
+  }
+
+  readInt8(): number | null {
+    const pos = this.ensure(1)
+    if (pos === null) return null
+    this.offset += 1
+    return this.buf.readInt8(pos)
+  }
+
+  readUInt16LE(): number | null {
+    const pos = this.ensure(2)
+    if (pos === null) return null
+    this.offset += 2
+    return this.buf.readUInt16LE(pos)
+  }
+
+  readInt16LE(): number | null {
+    const pos = this.ensure(2)
+    if (pos === null) return null
+    this.offset += 2
+    return this.buf.readInt16LE(pos)
+  }
+
+  readUInt32LE(): number | null {
+    const pos = this.ensure(4)
+    if (pos === null) return null
+    this.offset += 4
+    return this.buf.readUInt32LE(pos)
+  }
+
+  readInt32LE(): number | null {
+    const pos = this.ensure(4)
+    if (pos === null) return null
+    this.offset += 4
+    return this.buf.readInt32LE(pos)
+  }
+
+  readFloatLE(): number | null {
+    const pos = this.ensure(4)
+    if (pos === null) return null
+    this.offset += 4
+    return this.buf.readFloatLE(pos)
+  }
+
+  readUInt64LE(): number | null {
+    const pos = this.ensure(8)
+    if (pos === null) return null
+    this.offset += 8
+    const val = this.buf.readBigUInt64LE(pos)
+    if (val > BigInt(Number.MAX_SAFE_INTEGER)) return null
+    return Number(val)
+  }
+
+  readInt64LE(): number | null {
+    const pos = this.ensure(8)
+    if (pos === null) return null
+    this.offset += 8
+    return Number(this.buf.readBigInt64LE(pos))
+  }
+
+  readDoubleLE(): number | null {
+    const pos = this.ensure(8)
+    if (pos === null) return null
+    this.offset += 8
+    return this.buf.readDoubleLE(pos)
+  }
+
+  readString(maxBytes = 1024 * 1024): string | null {
+    const len = this.readUInt64LE()
+    if (len === null || len > maxBytes) return null
+    const bytes = this.readBytes(len)
+    if (bytes === null) return null
+    return bytes.toString("utf8")
+  }
+
+  skipString(): boolean {
+    const len = this.readUInt64LE()
+    if (len === null) return false
+    return this.skip(len)
+  }
+
+  skipArray(depth = 0): boolean {
+    if (depth > 8) return false
+    const itemType = this.readUInt32LE()
+    const arrLen = this.readUInt64LE()
+    if (itemType === null || arrLen === null) return false
+
+    const fixedSize = GGUF_FIXED_ITEM_SIZES[itemType]
+    if (fixedSize !== undefined) {
+      const totalBytes = arrLen * fixedSize
+      return this.skip(totalBytes)
+    }
+    if (itemType === 8) {
+      for (let i = 0; i < arrLen; i++) {
+        if (!this.skipString()) return false
+      }
+      return true
+    }
+    if (itemType === 9) {
+      for (let i = 0; i < arrLen; i++) {
+        if (!this.skipArray(depth + 1)) return false
+      }
+      return true
+    }
+    return false
+  }
+}
+
 export function parseGgufHeader(filePath: string): ParsedGgufHeader {
   const result: ParsedGgufHeader = {}
   let fd: number | null = null
   try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return result
+    if (!fs.existsSync(filePath)) return result
+    const stat = fs.statSync(filePath)
+    if (!stat.isFile() || stat.size < 24) return result
     fd = fs.openSync(filePath, "r")
-    const buffer = Buffer.alloc(256 * 1024)
-    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0)
-    if (bytesRead < 24) return result
+    const cursor = new GgufCursor(fd, stat.size)
 
-    if (buffer.toString("latin1", 0, 4) !== "GGUF") return result
+    const magic = cursor.readBytes(4)
+    if (!magic || magic.toString("latin1") !== "GGUF") return result
 
-    const version = buffer.readUInt32LE(4)
-    if (version < 2 || version > 3) return result
+    const version = cursor.readUInt32LE()
+    if (version === null || version < 2 || version > 3) return result
 
-    const kvCount = Number(buffer.readBigUInt64LE(16))
-    if (kvCount <= 0 || kvCount > 100000) return result
+    // Skip tensor_count (uint64)
+    if (!cursor.skip(8)) return result
 
-    let offset = 24
+    const kvCount = cursor.readUInt64LE()
+    if (kvCount === null || kvCount <= 0 || kvCount > 100000) return result
+
     let parsedCount = 0
 
-    while (offset < bytesRead && parsedCount < kvCount) {
-      if (offset + 8 > bytesRead) break
-      const keyLen = Number(buffer.readBigUInt64LE(offset))
-      offset += 8
-      if (keyLen <= 0 || offset + keyLen > bytesRead) break
-      const key = buffer.toString("utf8", offset, offset + keyLen)
-      offset += keyLen
+    while (cursor.position < stat.size && parsedCount < kvCount) {
+      const key = cursor.readString(64 * 1024)
+      if (!key) break
 
-      if (offset + 4 > bytesRead) break
-      const valType = buffer.readUInt32LE(offset)
-      offset += 4
+      const valType = cursor.readUInt32LE()
+      if (valType === null) break
 
       let numVal: number | undefined
       let strVal: string | undefined
 
-      if (valType === 0 || valType === 1 || valType === 7) {
-        if (offset + 1 > bytesRead) break
-        numVal = valType === 7 ? (buffer.readUInt8(offset) ? 1 : 0) : buffer.readUInt8(offset)
-        offset += 1
-      } else if (valType === 2 || valType === 3) {
-        if (offset + 2 > bytesRead) break
-        numVal = buffer.readUInt16LE(offset)
-        offset += 2
-      } else if (valType === 4 || valType === 5) {
-        if (offset + 4 > bytesRead) break
-        numVal = buffer.readUInt32LE(offset)
-        offset += 4
+      if (valType === 0) {
+        const v = cursor.readUInt8()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 1) {
+        const v = cursor.readInt8()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 7) {
+        const v = cursor.readUInt8()
+        if (v === null) break
+        numVal = v ? 1 : 0
+      } else if (valType === 2) {
+        const v = cursor.readUInt16LE()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 3) {
+        const v = cursor.readInt16LE()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 4) {
+        const v = cursor.readUInt32LE()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 5) {
+        const v = cursor.readInt32LE()
+        if (v === null) break
+        numVal = v
       } else if (valType === 6) {
-        if (offset + 4 > bytesRead) break
-        numVal = buffer.readFloatLE(offset)
-        offset += 4
+        const v = cursor.readFloatLE()
+        if (v === null) break
+        numVal = v
       } else if (valType === 8) {
-        if (offset + 8 > bytesRead) break
-        const strLen = Number(buffer.readBigUInt64LE(offset))
-        offset += 8
-        if (offset + strLen > bytesRead) break
-        strVal = buffer.toString("utf8", offset, offset + strLen)
-        offset += strLen
-      } else if (valType === 10 || valType === 11) {
-        if (offset + 8 > bytesRead) break
-        numVal = Number(buffer.readBigUInt64LE(offset))
-        offset += 8
-      } else if (valType === 12) {
-        if (offset + 8 > bytesRead) break
-        numVal = buffer.readDoubleLE(offset)
-        offset += 8
-      } else if (valType === 9) {
-        if (offset + 12 > bytesRead) break
-        const itemType = buffer.readUInt32LE(offset)
-        const arrLen = Number(buffer.readBigUInt64LE(offset + 4))
-        offset += 12
-        const itemSizes: Record<number, number> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 }
-        if (itemSizes[itemType] !== undefined) {
-          const totalBytes = arrLen * itemSizes[itemType]!
-          if (offset + totalBytes > bytesRead) break
-          offset += totalBytes
-        } else if (itemType === 8) {
-          let ok = true
-          for (let i = 0; i < arrLen; i++) {
-            if (offset + 8 > bytesRead) { ok = false; break }
-            const sLen = Number(buffer.readBigUInt64LE(offset))
-            offset += 8
-            if (offset + sLen > bytesRead) { ok = false; break }
-            offset += sLen
-          }
-          if (!ok) break
-        } else {
+        if (key === "general.architecture") {
+          const s = cursor.readString()
+          if (s === null) break
+          strVal = s
+        } else if (!cursor.skipString()) {
           break
         }
+      } else if (valType === 10) {
+        const v = cursor.readUInt64LE()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 11) {
+        const v = cursor.readInt64LE()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 12) {
+        const v = cursor.readDoubleLE()
+        if (v === null) break
+        numVal = v
+      } else if (valType === 9) {
+        if (!cursor.skipArray()) break
       } else {
         break
       }
@@ -522,7 +686,7 @@ export function parseGgufHeader(filePath: string): ParsedGgufHeader {
       }
     }
 
-    if (result.headCount && result.kvHeadCount && result.headCount > 0) {
+    if (result.headCount && result.kvHeadCount && result.headCount > 0 && result.kvHeadCount > 0) {
       result.gqaRatio = result.kvHeadCount / result.headCount
     }
   } catch {
@@ -702,11 +866,12 @@ function groupDirectoryGgufs(dir: string, fileNames: string[], fallbackMmprojPat
 
   for (const file of ggufs) {
     if (isMmprojGguf(file) || isMtpSidecarGguf(file)) continue
-    const shard = parseGgufShard(file)
+    const shard = parseGgufShardFile(file)
     if (shard) {
-      const list = shardGroups.get(shard.prefix) ?? []
+      const key = ggufShardGroupKey(shard)
+      const list = shardGroups.get(key) ?? []
       list.push({ file, index: shard.index })
-      shardGroups.set(shard.prefix, list)
+      shardGroups.set(key, list)
     } else {
       standalone.push(file)
     }

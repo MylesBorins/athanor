@@ -153,17 +153,17 @@ function compareVersions(a: string, b: string): number {
 }
 
 async function latestPypiVersion(pkg: string): Promise<string | null> {
-  const { code, stdout } = await capture("python3", [
-    "-c",
-    [
-      "import json, urllib.request, sys",
-      `url = 'https://pypi.org/pypi/${pkg}/json'`,
-      "data = json.load(urllib.request.urlopen(url, timeout=2))",
-      "print(data['info']['version'])"
-    ].join("; ")
-  ])
-  if (code !== 0) return null
-  return stdout.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? null
+  try {
+    const res = await fetch(`https://pypi.org/pypi/${encodeURIComponent(pkg)}/json`, {
+      signal: AbortSignal.timeout(2000)
+    })
+    if (!res.ok) return null
+    const data = await res.json() as { info?: { version?: unknown } }
+    const version = data?.info?.version
+    return typeof version === "string" && version.trim().length > 0 ? version.trim() : null
+  } catch {
+    return null
+  }
 }
 
 async function latestBrewVersion(formula: string): Promise<string | null> {
