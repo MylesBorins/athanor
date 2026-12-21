@@ -548,4 +548,60 @@ describe("discovery scanner metadata helpers", () => {
     expect(parsed.expertUsedCount).toBe(-120)
     expect(parsed.paramCount).toBe(-5000000000)
   })
+
+  it("does not flag MLX models with vision_config: null or false as VLM", () => {
+    fs.writeFileSync(path.join(tmp, "config.json"), JSON.stringify({ model_type: "llama", vision_config: null }))
+    expect(detectMlxCapabilities(tmp)).toEqual([])
+
+    fs.writeFileSync(path.join(tmp, "config.json"), JSON.stringify({ model_type: "llama", vision_config: false }))
+    expect(detectMlxCapabilities(tmp)).toEqual([])
+
+    fs.writeFileSync(path.join(tmp, "config.json"), JSON.stringify({ model_type: "llama", vision_config: { hidden_size: 1024 } }))
+    expect(detectMlxCapabilities(tmp)).toEqual(["vlm"])
+  })
+
+  it("handles empty or traversal refs/main and isolates unreadable repos during scanModels", () => {
+    // 1. Repo with empty refs/main should fall back to valid snapshot dir (not return snapshots/)
+    const emptyRefRepo = path.join(tmp, "models--mlx-community--EmptyRef-4bit")
+    const emptyRefSnap = path.join(emptyRefRepo, "snapshots", "abc123")
+    fs.mkdirSync(path.join(emptyRefRepo, "refs"), { recursive: true })
+    fs.mkdirSync(emptyRefSnap, { recursive: true })
+    fs.writeFileSync(path.join(emptyRefRepo, "refs", "main"), "   \n")
+    fs.writeFileSync(path.join(emptyRefSnap, "config.json"), JSON.stringify({ model_type: "llama" }))
+    fs.writeFileSync(path.join(emptyRefSnap, "model.safetensors"), "weights")
+
+    // 2. Repo with path-traversal refs/main should not escape snapshots/
+    const travRepo = path.join(tmp, "models--mlx-community--TravRef-4bit")
+    const travSnap = path.join(travRepo, "snapshots", "def456")
+    fs.mkdirSync(path.join(travRepo, "refs"), { recursive: true })
+    fs.mkdirSync(travSnap, { recursive: true })
+    fs.writeFileSync(path.join(travRepo, "refs", "main"), "../../etc")
+    fs.writeFileSync(path.join(travSnap, "config.json"), JSON.stringify({ model_type: "llama" }))
+    fs.writeFileSync(path.join(travSnap, "model.safetensors"), "weights")
+
+    // 3. Repo whose refs/main is a directory (triggers EISDIR on readFileSync) should not abort scanning other repos
+    const brokenRepo = path.join(tmp, "models--mlx-community--BrokenRef-4bit")
+    fs.mkdirSync(path.join(brokenRepo, "refs", "main"), { recursive: true })
+
+    const prevConfig = fs.existsSync(PATHS.config)
+      ? fs.readFileSync(PATHS.config, "utf8")
+      : null
+    fs.writeFileSync(PATHS.config, JSON.stringify({
+      modelDirs: { mlx: tmp, llama: path.join(tmp, "llama-empty") }
+    }))
+
+    try {
+      const models = scanModels()
+      const emptyModel = models.find(m => m.id === "mlx-community/EmptyRef-4bit")
+      const travModel = models.find(m => m.id === "mlx-community/TravRef-4bit")
+      expect(emptyModel?.path).toBe(emptyRefSnap)
+      expect(travModel?.path).toBe(travSnap)
+    } finally {
+      if (prevConfig === null) {
+        try { fs.unlinkSync(PATHS.config) } catch { /* absent */ }
+      } else {
+        fs.writeFileSync(PATHS.config, prevConfig)
+      }
+    }
+  })
 })

@@ -143,9 +143,15 @@ export const DEFAULT_CONFIG: Config = {
   }
 }
 
-function expandHome(dir: string): string {
-  return dir.replace(/^~/, os.homedir())
+export function expandHome(dir: string): string {
+  return dir.replace(/^~(?=\/|$)/, os.homedir())
 }
+
+const VALID_LLAMA_CACHE_TYPES = new Set([
+  "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"
+])
+
+const VALID_FLASH_ATTN = new Set(["on", "off", "auto"])
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v)
@@ -305,9 +311,13 @@ function sanitizeConfig(config: Config): Config {
     console.error("Invalid config.llama.repeatLastN; removing")
     delete next.llama.repeatLastN
   }
-  if (next.llama.specType !== undefined && typeof next.llama.specType !== "string") {
-    console.error("Invalid config.llama.specType; removing")
-    delete next.llama.specType
+  if (next.llama.specType !== undefined) {
+    if (typeof next.llama.specType !== "string" || !next.llama.specType.trim()) {
+      console.error("Invalid config.llama.specType; removing")
+      delete next.llama.specType
+    } else {
+      next.llama.specType = next.llama.specType.trim()
+    }
   }
   if (next.llama.specDraftNMax !== undefined && !positiveNumber(next.llama.specDraftNMax)) {
     console.error("Invalid config.llama.specDraftNMax; removing")
@@ -325,9 +335,13 @@ function sanitizeConfig(config: Config): Config {
     console.error("Invalid config.llama.specDraftPMin; removing")
     delete next.llama.specDraftPMin
   }
-  if (next.llama.specDraftModel !== undefined && typeof next.llama.specDraftModel !== "string") {
-    console.error("Invalid config.llama.specDraftModel; removing")
-    delete next.llama.specDraftModel
+  if (next.llama.specDraftModel !== undefined) {
+    if (typeof next.llama.specDraftModel !== "string" || !next.llama.specDraftModel.trim()) {
+      console.error("Invalid config.llama.specDraftModel; removing")
+      delete next.llama.specDraftModel
+    } else {
+      next.llama.specDraftModel = next.llama.specDraftModel.trim()
+    }
   }
   if (next.llama.specDraftNgl !== undefined && !nonNegativeNumber(next.llama.specDraftNgl)) {
     console.error("Invalid config.llama.specDraftNgl; removing")
@@ -341,6 +355,33 @@ function sanitizeConfig(config: Config): Config {
   ) {
     console.error("Invalid config.llama.speculativeMode; using default")
     next.llama.speculativeMode = DEFAULT_CONFIG.llama.speculativeMode
+  }
+
+  for (const key of ["cacheTypeK", "cacheTypeV", "specDraftCacheTypeK", "specDraftCacheTypeV"] as const) {
+    const val = next.llama[key]
+    if (val !== undefined) {
+      if (typeof val !== "string" || !VALID_LLAMA_CACHE_TYPES.has(val.toLowerCase().trim())) {
+        console.error(`Invalid config.llama.${key}; removing`)
+        delete next.llama[key]
+      } else {
+        next.llama[key] = val.toLowerCase().trim() as LlamaConfig[typeof key]
+      }
+    }
+  }
+  if (
+    next.llama.cacheRam !== undefined &&
+    (typeof next.llama.cacheRam !== "number" || !Number.isInteger(next.llama.cacheRam) || next.llama.cacheRam < -1)
+  ) {
+    console.error("Invalid config.llama.cacheRam; removing")
+    delete next.llama.cacheRam
+  }
+  if (next.llama.flashAttn !== undefined) {
+    if (typeof next.llama.flashAttn !== "string" || !VALID_FLASH_ATTN.has(next.llama.flashAttn.toLowerCase().trim())) {
+      console.error("Invalid config.llama.flashAttn; removing")
+      delete next.llama.flashAttn
+    } else {
+      next.llama.flashAttn = next.llama.flashAttn.toLowerCase().trim() as LlamaConfig["flashAttn"]
+    }
   }
 
   if (next.llama.reasoningEffort !== undefined && (typeof next.llama.reasoningEffort !== "string" || !next.llama.reasoningEffort.trim())) {
@@ -456,7 +497,7 @@ function deepMerge<T>(base: T, override: Partial<T>): T {
 export function loadConfig(): Config {
   if (!fs.existsSync(CONFIG_PATH)) {
     try { saveConfig(DEFAULT_CONFIG) } catch { /* non-writable home */ }
-    return DEFAULT_CONFIG
+    return structuredClone(DEFAULT_CONFIG)
   }
   try {
     const data = fs.readFileSync(CONFIG_PATH, "utf8")
@@ -491,7 +532,7 @@ export function loadConfig(): Config {
   } catch (err) {
     console.error(`Failed to load config: ${err}`)
   }
-  return DEFAULT_CONFIG
+  return structuredClone(DEFAULT_CONFIG)
 }
 
 export function saveConfig(config: Config): void {

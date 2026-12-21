@@ -203,17 +203,29 @@ export function resolveMlxSnapshot(hubDir: string, repo: string, revision?: stri
     return null
   }
   const modelDir = path.join(hubDir, `models--${dirName}`)
+  const snapshotsDir = path.join(modelDir, "snapshots")
+  const resolvedSnapshotsDir = path.resolve(snapshotsDir)
+  const isInsideSnapshotsDir = (candidate: string): boolean => {
+    const rel = path.relative(resolvedSnapshotsDir, candidate)
+    return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel)
+  }
   const refs = [revision, "main"].filter((v): v is string => typeof v === "string" && v.length > 0)
   try {
     for (const ref of refs) {
       const refPath = path.join(modelDir, "refs", ref)
       if (fs.existsSync(refPath)) {
         const hash = fs.readFileSync(refPath, "utf8").trim()
-        const candidate = path.join(modelDir, "snapshots", hash)
-        if (fs.existsSync(candidate)) return candidate
+        if (hash.length > 0) {
+          const candidate = path.resolve(snapshotsDir, hash)
+          if (isInsideSnapshotsDir(candidate) && fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+            return candidate
+          }
+        }
       }
-      const directSnapshot = path.join(modelDir, "snapshots", ref)
-      if (fs.existsSync(directSnapshot)) return directSnapshot
+      const directSnapshot = path.resolve(snapshotsDir, ref)
+      if (isInsideSnapshotsDir(directSnapshot) && fs.existsSync(directSnapshot) && fs.statSync(directSnapshot).isDirectory()) {
+        return directSnapshot
+      }
     }
   } catch { /* fall through */ }
   return null

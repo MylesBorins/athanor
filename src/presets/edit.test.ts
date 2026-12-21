@@ -171,6 +171,28 @@ describe("setPresetFields", () => {
     expect(p.mlx.presencePenalty).toBe(0.2)
     expect(p.mlx.frequencyPenalty).toBe(0.3)
   })
+
+  it("rejects empty/whitespace values, out-of-range numbers, and floats for integer keys", () => {
+    expect(() => setPresetFields(llamaEntry(), [["ctx-size", ""]])).toThrow(/expected a number/)
+    expect(() => setPresetFields(llamaEntry(), [["ctx-size", "   "]])).toThrow(/expected a number/)
+    expect(() => setPresetFields(llamaEntry(), [["ctx-size", "-1"]])).toThrow(/non-negative integer/)
+    expect(() => setPresetFields(llamaEntry(), [["ctx-size", "4096.5"]])).toThrow(/non-negative integer/)
+    expect(() => setPresetFields(llamaEntry(), [["parallel", "0"]])).toThrow(/positive integer/)
+    expect(() => setPresetFields(llamaEntry(), [["temp", "-0.1"]])).toThrow(/non-negative number/)
+    expect(() => setPresetFields(llamaEntry(), [["repeat-last-n", "-2"]])).toThrow(/integer >= -1/)
+    expect(() => setPresetFields(llamaEntry(), [["cache-ram", "-2"]])).toThrow(/integer >= -1/)
+    expect(() => setPresetFields(llamaEntry(), [["mmproj", "   "]])).toThrow(/non-empty/)
+    expect(() => setPresetFields(llamaEntry(), [["override-tensor", ""]])).toThrow(/non-empty/)
+    expect(() => setPresetFields(mlxEntry(), [["draft-model", "  "]])).toThrow(/non-empty/)
+    expect(() => setPresetFields(mlxEntry(), [["kv-bits", "6"]])).toThrow(/expected 0, 4, or 8/)
+  })
+
+  it("parses unit strings for MLX promptCacheBytes", () => {
+    const p = setPresetFields(mlxEntry(), [["prompt-cache-bytes", "8gb"]])
+    expect(p.runtime).toBe("mlx")
+    if (p.runtime !== "mlx") throw new Error()
+    expect(p.mlx.promptCacheBytes).toBe(8 * 1024 ** 3)
+  })
 })
 
 describe("unsetPresetFields", () => {

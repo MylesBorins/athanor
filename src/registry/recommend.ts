@@ -7,6 +7,7 @@
 
 import type { MetadataSource, ModelEntry } from "../types/index.js"
 import type { MachineProfile } from "../machine/profile.js"
+import { loadConfig } from "../config/index.js"
 
 export type FitBand = "comfortable" | "tight" | "risky"
 export type RecommendationConfidence = "high" | "medium" | "low"
@@ -88,6 +89,8 @@ function estimateParamCount(entry: ModelEntry, _weightGiB: number): number {
       bytesPerWeight = 0.4
     } else if (q.includes("Q4") || q.includes("IQ4") || q.includes("AWQ") || q.includes("GPTQ") || q.includes("4-BIT") || q.includes("4BIT")) {
       bytesPerWeight = 0.5
+    } else if (q.includes("Q5") || q.includes("5-BIT") || q.includes("5BIT")) {
+      bytesPerWeight = 0.65
     } else if (q.includes("Q6") || q.includes("6-BIT") || q.includes("6BIT")) {
       bytesPerWeight = 0.75
     } else if (q.includes("Q8") || q.includes("8-BIT") || q.includes("8BIT") || q.includes("INT8") || q.includes("FP8")) {
@@ -104,9 +107,11 @@ function estimateParamCount(entry: ModelEntry, _weightGiB: number): number {
       bytesPerWeight = 0.4
     } else if (idLower.includes("4bit") || idLower.includes("awq") || idLower.includes("gptq") || idLower.includes("q4") || idLower.includes("iq4")) {
       bytesPerWeight = 0.5
+    } else if (idLower.includes("5bit") || idLower.includes("5-bit") || idLower.includes("q5")) {
+      bytesPerWeight = 0.65
     } else if (idLower.includes("6bit") || idLower.includes("q6")) {
       bytesPerWeight = 0.75
-    } else if (idLower.includes("8bit") || idLower.includes("int8") || idLower.includes("q8")) {
+    } else if (idLower.includes("8bit") || idLower.includes("int8") || idLower.includes("fp8") || idLower.includes("q8")) {
       bytesPerWeight = 1.0
     }
   }
@@ -153,6 +158,16 @@ function isEngramOffloadActive(entry: ModelEntry): boolean {
   return true
 }
 
+function llamaCacheTypeFactor(cacheType: string | undefined): number {
+  const norm = cacheType?.toLowerCase().trim()
+  if (!norm || norm === "f16" || norm === "bf16") return 1.0
+  if (norm === "f32") return 2.0
+  if (norm === "q8_0") return 0.5
+  if (norm === "q5_0" || norm === "q5_1") return 0.35
+  if (norm === "q4_0" || norm === "q4_1" || norm === "iq4_nl") return 0.25
+  return 1.0
+}
+
 export function estimateFootprintGiB(entry: ModelEntry, contextLength: number): number {
   const weightGiB = (entry.sizeBytes ?? 0) / (1024 ** 3)
   const totalParams = estimateParamCount(entry, weightGiB)
@@ -165,14 +180,19 @@ export function estimateFootprintGiB(entry: ModelEntry, contextLength: number): 
 
   // 2. KV Cache Size GiB
   let kvQuantFactor = 1.0
+  const cfg = loadConfig()
   const activeFormula = entry.formula ?? entry.preset
-  if (activeFormula?.runtime === "mlx") {
-    if (activeFormula.mlx.kvBits === 8) kvQuantFactor = 0.5
-    else if (activeFormula.mlx.kvBits === 4) kvQuantFactor = 0.25
-  } else if (activeFormula?.runtime === "llama.cpp") {
-    const k = activeFormula.llama.cacheTypeK
-    if (k === "q8_0") kvQuantFactor = 0.5
-    else if (k === "q4_0" || k === "q4_1" || k === "iq4_nl") kvQuantFactor = 0.25
+  if (entry.runtime === "mlx") {
+    const kvBits = (activeFormula?.runtime === "mlx" ? activeFormula.mlx.kvBits : undefined)
+      ?? cfg.mlx.kvBits
+    if (kvBits === 8) kvQuantFactor = 0.5
+    else if (kvBits === 4) kvQuantFactor = 0.25
+  } else if (entry.runtime === "llama.cpp") {
+    const k = (activeFormula?.runtime === "llama.cpp" ? activeFormula.llama.cacheTypeK : undefined)
+      ?? cfg.llama.cacheTypeK
+    const v = (activeFormula?.runtime === "llama.cpp" ? activeFormula.llama.cacheTypeV : undefined)
+      ?? cfg.llama.cacheTypeV
+    kvQuantFactor = (llamaCacheTypeFactor(k) + llamaCacheTypeFactor(v)) / 2
   }
 
   const gqa = effectiveGqaRatio(entry)
@@ -195,6 +215,7 @@ export function estimateFootprintGiB(entry: ModelEntry, contextLength: number): 
 }
 
 function computeFitBand(estimatedFootprintGiB: number, totalMemoryGiB: number): FitBand {
+  if (!Number.isFinite(totalMemoryGiB) || totalMemoryGiB <= 0) return "risky"
   const ratio = estimatedFootprintGiB / totalMemoryGiB
   const headroomGiB = totalMemoryGiB - estimatedFootprintGiB
   const minHeadroom = minOsHeadroomGiB(totalMemoryGiB)
@@ -302,6 +323,8 @@ function recommendPresetHint(entry: ModelEntry, fitBand: FitBand, recommendedCon
   }
 }
 
+const CONTEXT_STEP_DOWN_TIERS = [131072, 65536, 32768, 16384, 8192, 4096]
+
 export function buildRecommendation(entry: ModelEntry, machine: MachineProfile): Recommendation {
   // 1. Calculate provisional footprint at a baseline 4096 context length
   const provisionalFootprint = estimateFootprintGiB(entry, 4096)
@@ -310,22 +333,39 @@ export function buildRecommendation(entry: ModelEntry, machine: MachineProfile):
   // 2. Determine recommended context length
   const context = recommendContext(entry, provisionalFitBand, machine.totalMemoryGiB)
 
-  // 3. Calculate final footprint at the recommended context length
-  const estimatedFootprintGiB = estimateFootprintGiB(entry, context.value)
-  const fitBand = computeFitBand(estimatedFootprintGiB, machine.totalMemoryGiB)
+  // 3. Calculate final footprint at the recommended context length, stepping down if it degrades fitBand to risky
+  let recommendedContext = context.value
+  let estimatedFootprintGiB = estimateFootprintGiB(entry, recommendedContext)
+  let fitBand = computeFitBand(estimatedFootprintGiB, machine.totalMemoryGiB)
+
+  if (fitBand === "risky" && provisionalFitBand !== "risky") {
+    for (const tier of CONTEXT_STEP_DOWN_TIERS) {
+      if (tier >= recommendedContext) continue
+      const candidateFootprint = estimateFootprintGiB(entry, tier)
+      const candidateFitBand = computeFitBand(candidateFootprint, machine.totalMemoryGiB)
+      recommendedContext = tier
+      estimatedFootprintGiB = candidateFootprint
+      fitBand = candidateFitBand
+      if (fitBand !== "risky") break
+    }
+  }
 
   // 4. Determine final preset hint
-  const preset = recommendPresetHint(entry, fitBand, context.value)
+  const preset = recommendPresetHint(entry, fitBand, recommendedContext)
 
   let explanation = buildExplanation(entry, fitBand, estimatedFootprintGiB, machine)
-  if (entry.runtime === "llama.cpp" && (entry.id.toLowerCase().includes("mtp") || entry.slug.toLowerCase().includes("mtp") || entry.path.toLowerCase().includes("mtp"))) {
+  const hasMtp = entry.capabilities?.includes("mtp")
+    || (entry.capabilities === undefined && (
+      /\bmtp\b/i.test(entry.id) || /\bmtp\b/i.test(entry.slug) || /\bmtp\b/i.test(entry.path)
+    ))
+  if (entry.runtime === "llama.cpp" && hasMtp) {
     explanation += "; model appears to support Multi-Token Prediction (MTP) — we recommend setting spec-type=draft-mtp and spec-draft-ngl=999"
   }
 
   return {
     fitBand,
     estimatedFootprintGiB,
-    recommendedContext: context.value,
+    recommendedContext,
     recommendedContextNote: context.note,
     confidence: confidenceFor(entry.metadataSource),
     explanation,

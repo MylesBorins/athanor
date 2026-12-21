@@ -50,4 +50,9 @@ describe("parsePromptCacheBytes", () => {
     expect(() => parsePromptCacheBytes("invalid")).toThrow('invalid promptCacheBytes "invalid"')
     expect(() => parsePromptCacheBytes("-500mb")).toThrow('invalid promptCacheBytes "-500mb"')
   })
+
+  it("throws when string input overflows to Infinity", () => {
+    expect(() => parsePromptCacheBytes("9".repeat(400) + "gb")).toThrow(/overflows finite number/)
+    expect(() => parsePromptCacheBytes("9".repeat(400))).toThrow(/overflows finite number/)
+  })
 })

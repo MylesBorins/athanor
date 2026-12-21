@@ -1,19 +1,43 @@
 import * as fs from "fs"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import * as os from "os"
+import * as path from "path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PATHS } from "../config/index.js"
 import { listModels, updateModel } from "../registry/index.js"
 
 function reset(): void {
   try { fs.unlinkSync(PATHS.registry) } catch { /* not present */ }
+  try { fs.unlinkSync(PATHS.config) } catch { /* not present */ }
 }
 
 describe("pull registry materialization", () => {
+  let tmpRoot: string
+  let mlxDir: string
+  let llamaDir: string
+
   beforeEach(() => {
     reset()
     vi.resetModules()
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "athanor-pull-hf-"))
+    mlxDir = path.join(tmpRoot, "mlx")
+    llamaDir = path.join(tmpRoot, "llama")
+    fs.mkdirSync(mlxDir, { recursive: true })
+    fs.mkdirSync(llamaDir, { recursive: true })
+    fs.mkdirSync(PATHS.base, { recursive: true })
+    fs.writeFileSync(PATHS.config, JSON.stringify({ modelDirs: { mlx: mlxDir, llama: llamaDir } }))
+  })
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+    reset()
   })
 
   it("re-pull preserves slug, port, and user fields while refreshing mlx capabilities", async () => {
+    const snap1 = path.join(mlxDir, "snap-1")
+    const snap2 = path.join(mlxDir, "snap-2")
+    fs.mkdirSync(snap1, { recursive: true })
+    fs.mkdirSync(snap2, { recursive: true })
+
     vi.doMock("./api.js", async (importOriginal) => ({
       ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "mlx-community/Test-4bit" })),
@@ -22,7 +46,7 @@ describe("pull registry materialization", () => {
     }))
     vi.doMock("./download.js", () => ({
       runHfDownload: vi.fn(async () => {}),
-      resolveMlxSnapshot: vi.fn(() => "/cache/mlx/snap-1")
+      resolveMlxSnapshot: vi.fn(() => snap1)
     }))
     vi.doMock("../discovery/scanner.js", async (importOriginal) => {
       const actual: any = await importOriginal()
@@ -45,7 +69,7 @@ describe("pull registry materialization", () => {
 
     vi.doMock("./download.js", () => ({
       runHfDownload: vi.fn(async () => {}),
-      resolveMlxSnapshot: vi.fn(() => "/cache/mlx/snap-2")
+      resolveMlxSnapshot: vi.fn(() => snap2)
     }))
     vi.doMock("../discovery/scanner.js", async (importOriginal) => {
       const actual: any = await importOriginal()
@@ -63,7 +87,7 @@ describe("pull registry materialization", () => {
     expect(second.entry.port).toBe(first.entry.port)
 
     const entry = listModels()[0]!
-    expect(entry.path).toBe("/cache/mlx/snap-2")
+    expect(entry.path).toBe(snap2)
     expect(entry.publish).toBe(false)
     expect(entry.piAlias).toBe("custom-alias")
     expect(entry.tags).toEqual(["coder"])
@@ -98,6 +122,11 @@ describe("pull registry materialization", () => {
   })
 
   it("uses the concrete downloaded MLX snapshot path instead of falling back to refs/main", async () => {
+    const revSnap = path.join(mlxDir, "revision-snap")
+    const mainSnap = path.join(mlxDir, "main-snap")
+    fs.mkdirSync(revSnap, { recursive: true })
+    fs.mkdirSync(mainSnap, { recursive: true })
+
     vi.doMock("./api.js", async (importOriginal) => ({
       ...(await importOriginal<any>()),
       fetchRepoInfo: vi.fn(async () => ({ id: "mlx-community/Test-4bit" })),
@@ -105,8 +134,8 @@ describe("pull registry materialization", () => {
       listGgufFiles: vi.fn()
     }))
     vi.doMock("./download.js", () => ({
-      runHfDownload: vi.fn(async () => "/cache/mlx/revision-snap"),
-      resolveMlxSnapshot: vi.fn(() => "/cache/mlx/main-snap")
+      runHfDownload: vi.fn(async () => revSnap),
+      resolveMlxSnapshot: vi.fn(() => mainSnap)
     }))
     vi.doMock("../discovery/scanner.js", async (importOriginal) => {
       const actual: any = await importOriginal()
@@ -119,7 +148,7 @@ describe("pull registry materialization", () => {
     const mod = await import("./hf.js")
     const pulled = await mod.pull({ repo: "mlx-community/Test-4bit", revision: "refs/pr/7" })
 
-    expect(pulled.entry.path).toBe("/cache/mlx/revision-snap")
+    expect(pulled.entry.path).toBe(revSnap)
   })
 
   it("throws error when runtime cannot be inferred", async () => {
@@ -135,6 +164,74 @@ describe("pull registry materialization", () => {
       .rejects.toThrow(/Could not infer runtime for unknown\/Repo/)
   })
 
+  it("infers llama.cpp when --file ends with .gguf even if inferRuntimeFromRepo returns null", async () => {
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
+      fetchRepoInfo: vi.fn(async () => ({
+        id: "unknown/Repo",
+        siblings: [{ rfilename: "custom.gguf" }]
+      })),
+      inferRuntimeFromRepo: vi.fn(() => null),
+      listGgufFiles: vi.fn(() => [{ rfilename: "custom.gguf" }])
+    }))
+    const runHfDownload = vi.fn(async (opts: { localDir: string; file?: string }) => {
+      const target = path.join(opts.localDir, opts.file!)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, "gguf")
+      return opts.localDir
+    })
+    vi.doMock("./download.js", () => ({
+      runHfDownload,
+      resolveMlxSnapshot: vi.fn()
+    }))
+
+    const mod = await import("./hf.js")
+    const pulled = await mod.pull({ repo: "unknown/Repo", file: "custom.gguf" })
+    expect(pulled.entry.runtime).toBe("llama.cpp")
+    expect(pulled.entry.id).toBe("unknown/Repo:custom.gguf")
+  })
+
+  it("rejects --file when siblings list does not contain it", async () => {
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
+      fetchRepoInfo: vi.fn(async () => ({
+        id: "author/Llama-GGUF",
+        siblings: [{ rfilename: "real-model.gguf" }]
+      })),
+      inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
+      listGgufFiles: vi.fn(() => [{ rfilename: "real-model.gguf" }])
+    }))
+    const runHfDownload = vi.fn()
+    vi.doMock("./download.js", () => ({
+      runHfDownload,
+      resolveMlxSnapshot: vi.fn()
+    }))
+
+    const mod = await import("./hf.js")
+    await expect(mod.pull({ repo: "author/Llama-GGUF", file: "missing.gguf" }))
+      .rejects.toThrow(/File "missing\.gguf" was not found in author\/Llama-GGUF/)
+    expect(runHfDownload).not.toHaveBeenCalled()
+    expect(listModels()).toEqual([])
+  })
+
+  it("refuses to materialize registry entry when downloaded file does not exist on disk", async () => {
+    vi.doMock("./api.js", async (importOriginal) => ({
+      ...(await importOriginal<any>()),
+      fetchRepoInfo: vi.fn(async () => ({ id: "author/Llama-GGUF" })),
+      inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
+      listGgufFiles: vi.fn(() => [{ rfilename: "ghost.gguf" }])
+    }))
+    vi.doMock("./download.js", () => ({
+      runHfDownload: vi.fn(async () => llamaDir),
+      resolveMlxSnapshot: vi.fn()
+    }))
+
+    const mod = await import("./hf.js")
+    await expect(mod.pull({ repo: "author/Llama-GGUF" }))
+      .rejects.toThrow(/expected path does not exist on disk/)
+    expect(listModels()).toEqual([])
+  })
+
   it("auto-picks single GGUF file when --file is omitted", async () => {
     vi.doMock("./api.js", async (importOriginal) => ({
       ...(await importOriginal<any>()),
@@ -142,7 +239,12 @@ describe("pull registry materialization", () => {
       inferRuntimeFromRepo: vi.fn(() => "llama.cpp" as const),
       listGgufFiles: vi.fn(() => [{ rfilename: "single-model.gguf" }])
     }))
-    const runHfDownload = vi.fn(async () => "/cache/llama/single-model.gguf")
+    const runHfDownload = vi.fn(async (opts: { localDir: string; file?: string }) => {
+      const target = path.join(opts.localDir, opts.file!)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, "gguf")
+      return target
+    })
     vi.doMock("./download.js", () => ({
       runHfDownload,
       resolveMlxSnapshot: vi.fn()
@@ -184,7 +286,14 @@ describe("pull registry materialization", () => {
         { rfilename: "mmproj-BF16.gguf" }
       ])
     }))
-    const runHfDownload = vi.fn(async () => "/cache/llama/unsloth--Qwen4-35B-A3B-GGUF")
+    const runHfDownload = vi.fn(async (opts: { localDir: string; allowPatterns?: string[] }) => {
+      for (const f of opts.allowPatterns ?? []) {
+        const target = path.join(opts.localDir, f)
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        fs.writeFileSync(target, "gguf")
+      }
+      return opts.localDir
+    })
     vi.doMock("./download.js", () => ({
       runHfDownload,
       resolveMlxSnapshot: vi.fn()
@@ -217,7 +326,14 @@ describe("pull registry materialization", () => {
         ])
       }
     })
-    const runHfDownload = vi.fn(async () => "/cache/llama/author--FourDigit-GGUF")
+    const runHfDownload = vi.fn(async (opts: { localDir: string; allowPatterns?: string[] }) => {
+      for (const f of opts.allowPatterns ?? []) {
+        const target = path.join(opts.localDir, f)
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        fs.writeFileSync(target, "gguf")
+      }
+      return opts.localDir
+    })
     vi.doMock("./download.js", () => ({
       runHfDownload,
       resolveMlxSnapshot: vi.fn()

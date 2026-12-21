@@ -1,7 +1,7 @@
 import * as fs from "fs"
 import { beforeEach, describe, expect, it } from "vitest"
 import { PATHS } from "../config/index.js"
-import { deduplicateRegistry, listModels } from "./index.js"
+import { deduplicateRegistry, listModels, loadRegistry } from "./index.js"
 import {
   isSecondaryGgufShard,
   listGgufShardPaths,
@@ -164,6 +164,79 @@ describe("deduplicateRegistry", () => {
       file: "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf"
     })
     expect(entry.id).toBe("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf")
+  })
+
+  it("merges mmprojPath, attention head metadata, and max lastUsedAt across duplicate entries", () => {
+    writeRegistry([
+      {
+        id: "unsloth/Qwen4-35B-GGUF:model.gguf",
+        slug: "qwen4-35b",
+        path: "/models/unsloth--Qwen4-35B-GGUF/model.gguf",
+        runtime: "llama.cpp",
+        source: { type: "hf", repo: "unsloth/Qwen4-35B-GGUF", file: "model.gguf" },
+        port: 40880,
+        publish: true,
+        addedAt: 1,
+        lastUsedAt: 100
+      },
+      {
+        id: "/models/unsloth--Qwen4-35B-GGUF/model.gguf",
+        slug: "qwen4-35b-local",
+        path: "/models/unsloth--Qwen4-35B-GGUF/model.gguf",
+        runtime: "llama.cpp",
+        source: { type: "local" },
+        port: 40881,
+        publish: true,
+        addedAt: 2,
+        mmprojPath: "/models/unsloth--Qwen4-35B-GGUF/mmproj-BF16.gguf",
+        headCount: 40,
+        kvHeadCount: 8,
+        gqaRatio: 0.2,
+        lastUsedAt: 500
+      }
+    ])
+
+    deduplicateRegistry()
+    const entry = listModels()[0]!
+    expect(entry.mmprojPath).toBe("/models/unsloth--Qwen4-35B-GGUF/mmproj-BF16.gguf")
+    expect(entry.headCount).toBe(40)
+    expect(entry.kvHeadCount).toBe(8)
+    expect(entry.gqaRatio).toBe(0.2)
+    expect(entry.lastUsedAt).toBe(500)
+  })
+
+  it("does not crash loadRegistry when deduplication write-back fails on a read-only filesystem", () => {
+    writeRegistry([
+      {
+        id: "unsloth/Model:m.gguf",
+        slug: "m1",
+        path: "/models/m.gguf",
+        runtime: "llama.cpp",
+        source: { type: "hf", repo: "unsloth/Model", file: "m.gguf" },
+        port: 40880,
+        publish: true,
+        addedAt: 1
+      },
+      {
+        id: "/models/m.gguf",
+        slug: "m2",
+        path: "/models/m.gguf",
+        runtime: "llama.cpp",
+        source: { type: "local" },
+        port: 40881,
+        publish: true,
+        addedAt: 2
+      }
+    ])
+
+    fs.chmodSync(PATHS.base, 0o555)
+    try {
+      const reg = loadRegistry()
+      expect(reg.models).toHaveLength(1)
+      expect(reg.models[0]!.id).toBe("unsloth/Model:m.gguf")
+    } finally {
+      fs.chmodSync(PATHS.base, 0o755)
+    }
   })
 })
 

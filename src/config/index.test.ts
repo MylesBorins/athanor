@@ -1,6 +1,7 @@
 import * as fs from "fs"
+import * as os from "os"
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { DEFAULT_CONFIG, loadConfig, saveConfig, PATHS, type Config } from "./index.js"
+import { DEFAULT_CONFIG, expandHome, loadConfig, saveConfig, PATHS, type Config } from "./index.js"
 
 describe("Config", () => {
   let stashed: string | null = null
@@ -231,6 +232,58 @@ describe("Config", () => {
         "utf8"
       )
       expect(loadConfig().mlx.promptCacheBytes).toBe(512 * 1024 ** 2)
+    })
+
+    it("returns a fresh clone of DEFAULT_CONFIG rather than a shared mutable reference", () => {
+      const first = loadConfig()
+      first.mlx.maxTokens = 1234
+      first.router.port = 55555
+      expect(DEFAULT_CONFIG.mlx.maxTokens).toBe(4096)
+      expect(DEFAULT_CONFIG.router.port).toBe(40879)
+
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {})
+      fs.writeFileSync(PATHS.config, "{bad-json", "utf8")
+      const fallback = loadConfig()
+      fallback.llama.ctxSize = 9999
+      expect(DEFAULT_CONFIG.llama.ctxSize).toBe(65536)
+      spy.mockRestore()
+    })
+
+    it("sanitizes llama cache types, cacheRam, flashAttn, and trimmed specType/specDraftModel", () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {})
+      fs.writeFileSync(
+        PATHS.config,
+        JSON.stringify({
+          llama: {
+            cacheTypeK: "bogus",
+            cacheTypeV: "Q8_0",
+            cacheRam: -5,
+            flashAttn: "maybe",
+            specDraftCacheTypeK: "invalid",
+            specDraftCacheTypeV: "q4_0",
+            specType: "   ",
+            specDraftModel: "  "
+          }
+        }),
+        "utf8"
+      )
+      const loaded = loadConfig()
+      expect(loaded.llama.cacheTypeK).toBeUndefined()
+      expect(loaded.llama.cacheTypeV).toBe("q8_0")
+      expect(loaded.llama.cacheRam).toBeUndefined()
+      expect(loaded.llama.flashAttn).toBeUndefined()
+      expect(loaded.llama.specDraftCacheTypeK).toBeUndefined()
+      expect(loaded.llama.specDraftCacheTypeV).toBe("q4_0")
+      expect(loaded.llama.specType).toBeUndefined()
+      expect(loaded.llama.specDraftModel).toBeUndefined()
+      spy.mockRestore()
+    })
+
+    it("expandHome only expands leading ~ or ~/ and leaves ~otheruser untouched", () => {
+      expect(expandHome("~")).toBe(os.homedir())
+      expect(expandHome("~/.models")).toBe(`${os.homedir()}/.models`)
+      expect(expandHome("~otheruser/.models")).toBe("~otheruser/.models")
+      expect(expandHome("/abs/path")).toBe("/abs/path")
     })
   })
 })

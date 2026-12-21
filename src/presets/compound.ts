@@ -40,11 +40,20 @@ export const COMPOUND_KNOBS: CompoundKnob[] = [
   {
     id: "speculative",
     label: "Speculative",
-    runtimes: ["llama.cpp", "mlx"],
+    runtimes: ["llama.cpp"],
     options: [
       { key: "off", label: "off" },
       { key: "auto", label: "auto" },
       { key: "mtp", label: "mtp" },
+      { key: "draft", label: "draft model" }
+    ]
+  },
+  {
+    id: "speculative",
+    label: "Speculative",
+    runtimes: ["mlx"],
+    options: [
+      { key: "off", label: "off" },
       { key: "draft", label: "draft model" }
     ]
   },
@@ -296,10 +305,12 @@ export function applyCompoundSelection(
       }
     } else {
       if (choiceKey === "off") {
-        return setPresetFields(entry, [["speculative-mode", "disabled"]])
+        const cleaned = unsetPresetFields(entry, ["specType", "specDraftNgl"])
+        return setPresetFields({ ...entry, formula: cleaned, preset: cleaned }, [["speculative-mode", "disabled"]])
       }
       if (choiceKey === "auto") {
-        return setPresetFields(entry, [["speculative-mode", "auto"]])
+        const cleaned = unsetPresetFields(entry, ["specType", "specDraftNgl"])
+        return setPresetFields({ ...entry, formula: cleaned, preset: cleaned }, [["speculative-mode", "auto"]])
       }
       if (choiceKey === "mtp") {
         return setPresetFields(entry, [
@@ -309,7 +320,10 @@ export function applyCompoundSelection(
         ])
       }
       if (choiceKey === "draft") {
-        return setPresetFields(entry, [["spec-type", "draft"]])
+        return setPresetFields(entry, [
+          ["speculative-mode", "auto"],
+          ["spec-type", "draft"]
+        ])
       }
     }
   }

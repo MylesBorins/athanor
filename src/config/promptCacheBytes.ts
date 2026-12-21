@@ -16,6 +16,9 @@ export function parsePromptCacheBytes(input: unknown): number | undefined {
   // Numeric fallback (assume bytes)
   if (/^\d+$/.test(s)) {
     const n = Number(s)
+    if (!Number.isFinite(n)) {
+      throw new Error(`promptCacheBytes value overflows finite number: "${input}"`)
+    }
     return Math.floor(n)
   }
 
@@ -30,5 +33,9 @@ export function parsePromptCacheBytes(input: unknown): number | undefined {
   const n = Number(m[1])
   const unit = m[2]
   const factor = unit === "kb" ? 1024 : unit === "mb" ? 1024 ** 2 : 1024 ** 3
-  return Math.floor(n * factor)
+  const result = Math.floor(n * factor)
+  if (!Number.isFinite(result)) {
+    throw new Error(`promptCacheBytes value overflows finite number: "${input}"`)
+  }
+  return result
 }

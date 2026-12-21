@@ -139,6 +139,7 @@ function mergeDuplicateEntries(primary: ModelEntry, donor: ModelEntry): void {
   }
   if (donor.capabilities !== undefined) primary.capabilities = [...donor.capabilities]
   if (donor.reasoningEffort !== undefined) primary.reasoningEffort = { ...donor.reasoningEffort }
+  if (donor.mmprojPath !== undefined) primary.mmprojPath = donor.mmprojPath
   if (donor.architectureFamily !== undefined) primary.architectureFamily = donor.architectureFamily
   if (donor.trainedContextLength !== undefined) primary.trainedContextLength = donor.trainedContextLength
   if (donor.quantization !== undefined) primary.quantization = donor.quantization
@@ -148,11 +149,20 @@ function mergeDuplicateEntries(primary: ModelEntry, donor: ModelEntry): void {
   if (donor.expertCount !== undefined) primary.expertCount = donor.expertCount
   if (donor.expertUsedCount !== undefined) primary.expertUsedCount = donor.expertUsedCount
   if (donor.metadataSource !== undefined) primary.metadataSource = donor.metadataSource
+  if (donor.headCount !== undefined) primary.headCount = donor.headCount
+  if (donor.kvHeadCount !== undefined) primary.kvHeadCount = donor.kvHeadCount
+  if (donor.gqaRatio !== undefined) primary.gqaRatio = donor.gqaRatio
+  if (primary.lastUsedAt !== undefined || donor.lastUsedAt !== undefined) {
+    primary.lastUsedAt = Math.max(primary.lastUsedAt ?? 0, donor.lastUsedAt ?? 0)
+  }
   mergeUserOwnedFields(primary, donor)
 }
 
 /** Collapse registry rows that share the same normalized path or belong to secondary GGUF shards. */
-export function deduplicateRegistry(reg: Registry = readRegistryFromDisk()): Registry {
+export function deduplicateRegistry(
+  reg: Registry = readRegistryFromDisk(),
+  opts?: { ignoreWriteError?: boolean }
+): Registry {
   let changed = false
   const kept: ModelEntry[] = []
   for (const entry of reg.models) {
@@ -190,13 +200,17 @@ export function deduplicateRegistry(reg: Registry = readRegistryFromDisk()): Reg
 
   if (changed) {
     reg.models = merged
-    saveRegistry(reg)
+    try {
+      saveRegistry(reg)
+    } catch (err) {
+      if (!opts?.ignoreWriteError) throw err
+    }
   }
   return reg
 }
 
 export function loadRegistry(): Registry {
-  return deduplicateRegistry(readRegistryFromDisk())
+  return deduplicateRegistry(readRegistryFromDisk(), { ignoreWriteError: true })
 }
 
 export function saveRegistry(registry: Registry): void {

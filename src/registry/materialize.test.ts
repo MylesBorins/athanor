@@ -324,4 +324,51 @@ describe("registry materialization", () => {
       }
     })
   })
+
+  it("does not oscillate or rewrite models.json when re-scanning a file_size_only entry", () => {
+    const input: RegistryMaterializeInput = {
+      id: "/models/Qwen-custom.gguf",
+      name: "Qwen-custom",
+      path: "/models/Qwen-custom.gguf",
+      runtime: "llama.cpp",
+      source: { type: "local" },
+      sizeBytes: 4_000_000_000,
+      architectureFamily: "qwen",
+      isMoe: false,
+      metadataSource: "file_size_only"
+    }
+
+    const first = materializeRegistryEntry(input)
+    expect(first.created).toBe(true)
+    expect(first.entry.metadataSource).toBe("file_size_only")
+    expect(first.entry.architectureFamily).toBeUndefined()
+    expect(first.entry.isMoe).toBeUndefined()
+
+    const second = materializeRegistryEntry(input)
+    expect(second.created).toBe(false)
+    expect(second.changed).toBe(false)
+    expect(second.entry.architectureFamily).toBeUndefined()
+  })
+
+  it("handles isMoe=false consistently between creation and re-scan", () => {
+    const input: RegistryMaterializeInput = {
+      id: "mlx-community/Dense-4bit",
+      name: "Dense-4bit",
+      path: "/cache/mlx/dense",
+      runtime: "mlx",
+      source: { type: "hf", repo: "mlx-community/Dense-4bit" },
+      sizeBytes: 2_000_000_000,
+      isMoe: false,
+      metadataSource: "mlx_config"
+    }
+
+    const first = materializeRegistryEntry(input)
+    expect(first.created).toBe(true)
+    expect(first.entry.isMoe).toBe(false)
+
+    const second = materializeRegistryEntry(input)
+    expect(second.created).toBe(false)
+    expect(second.changed).toBe(false)
+    expect(second.entry.isMoe).toBe(false)
+  })
 })
