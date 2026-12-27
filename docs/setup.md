@@ -14,7 +14,7 @@ This guide covers installing and verifying the external runtime binaries require
 
 ## Agent-Assisted Setup
 
-If you use an AI coding agent (Claude Code, Cursor, Aider, Antigravity, etc.), the fastest path is to open this repository in your agent and let it profile and configure your system. [`AGENTS.md`](../AGENTS.md) contains an **Onboarding a user** specification that guides agents through:
+If you use an AI coding agent (Claude Code, Cursor, Aider, Antigravity, etc.), the fastest path is to open this repository in your agent and let it profile and configure your system. [`agents.d/onboarding.md`](../agents.d/onboarding.md) (referenced from [`AGENTS.md`](../AGENTS.md)) contains an **Onboarding a user** runbook that guides agents through:
 - Installing the CLI (`npm start` dev mode vs `npm link`)
 - Running `athanor doctor` to verify system binaries
 - Checking unified memory with `vm_stat` and HF cache size

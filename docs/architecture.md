@@ -190,7 +190,8 @@ POST /deactivate { "id": "..." } Stops a model
     "batchSize": 2048,
     "ubatchSize": 512,
     "parallel": 1,
-    "speculativeMode": "auto"
+    "speculativeMode": "auto",
+    "engramOffload": "auto"
   },
   "supervisor": {
     "policy": "single-active",

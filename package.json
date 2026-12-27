@@ -24,7 +24,8 @@
     "bin",
     "LICENSE",
     "README.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "agents.d"
   ],
   "scripts": {
     "start": "tsx src/index.tsx",

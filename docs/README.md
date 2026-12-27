@@ -34,7 +34,7 @@ This directory contains guides covering environment prerequisites, runtime tunin
 - **Formula Basics**: Set context size, sampling, and GPU layers per model ([Formulas: CLI Formula Management](formulas.md#cli-formula-management)).
 - **Memory Management & Swap**: Reduce KV cache memory on high-context workloads using `q8_0` quantization and Flash Attention ([Formulas: KV Cache Quantization](formulas.md#kv-cache-quantization--flash-attention-llamacpp)).
 - **Inference Speed**: Increase token generation speed with Multi-Token Prediction or draft models ([Formulas: Speculative Decoding & MTP](formulas.md#speculative-decoding--mtp-llamacpp)).
-- **Thinking Models**: Prevent long generations by setting reasoning effort to `medium` or `low` ([Formulas: Reasoning Effort](formulas.md#reasoning-effort-llamacpp)).
+- **Thinking Models**: Prevent long generations by setting reasoning effort to `medium` or `low` ([Formulas: Reasoning Effort](formulas.md#reasoning-effort-llamacpp--mlx)).
 
 ### 🖥️ Monitoring & Workbench Operations
 - **Interactive TUI**: View installed models, real-time CPU/RAM/tokens-per-second metrics, and logs ([TUI Guide](tui.md)).

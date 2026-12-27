@@ -36,8 +36,8 @@ Ordered by value; none of these require breaking `AGENTS.md` invariants without 
 
 ### Later / optional
 
-3. **Black-box integration tests** — fake runtimes + stub health endpoints across registry/supervisor/sync/router
-4. **Transactional state store** — process-local cache with events; only if orchestration complexity grows further
+1. **Black-box integration tests** — fake runtimes + stub health endpoints across registry/supervisor/sync/router
+2. **Transactional state store** — process-local cache with events; only if orchestration complexity grows further
 
 ## Known structural risks (unchanged)
 

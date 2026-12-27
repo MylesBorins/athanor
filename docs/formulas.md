@@ -102,6 +102,7 @@ athanor formula qwen-27b apply q8-kv
 
 - `cache-type-k` / `cacheTypeK` / `ctk`: KV cache key data type (`f16`, `q8_0`, `q4_0`, `q4_1`, `iq4_nl`, `q5_0`, `q5_1`, `bf16`, `f32`)
 - `cache-type-v` / `cacheTypeV` / `ctv`: KV cache value data type (`f16`, `q8_0`, `q4_0`, etc.)
+- `kv-bits` / `kvBits` *(MLX)*: KV cache quantization bit-width (`8`, `4`, or `0` for unquantized)
 - `cache-ram` / `cacheRam` / `cram`: Maximum prompt cache memory in MiB (`llama.cpp` defaults to 8192; 2048–4096 is recommended on 36 GB Macs to avoid swap thrashing)
 - `flash-attn` / `flashAttn` / `fa`: Flash Attention mode (`on`, `off`, `auto`). **Required** when using quantized KV cache in `llama.cpp`.
 - `engram-offload` / `engramOffload`: Lazy mmap SSD offload mode for Engram / per-layer embedding models like Qwen 4 (`auto`, `enabled`, `disabled`; default `auto`).
@@ -140,11 +141,11 @@ Athanor performs cross-field validation on speculative settings during `athanor 
 
 ---
 
-## Reasoning Effort (`llama.cpp`)
+## Reasoning Effort (`llama.cpp` & MLX)
 
-Models with reasoning/thinking templates (e.g. Qwen3.8-27B) consume a `reasoning_effort` parameter (`xhigh`, `medium`, `low`). Stock templates often default to `xhigh`, which can cause 20+ minute generations and 20,000+ reasoning tokens.
+Models with reasoning/thinking templates (e.g. Qwen3.8-27B, Qwen 4) consume a `reasoning_effort` parameter (`xhigh`, `medium`, `low`). Stock templates often default to `xhigh`, which can cause 20+ minute generations and 20,000+ reasoning tokens.
 
-Athanor provides reasoning effort support:
+Athanor supports reasoning effort on both `llama.cpp` and MLX (passed via `--chat-template-args` on `mlx_lm.server`):
 
 ```bash
 # Set reasoning effort via formula

@@ -44,12 +44,13 @@ The interface is divided into three sections:
 | `↑` / `↓` / Wheel | Move selection up / down |
 | `⏎` (Enter) | Start (if idle) or stop (if running) the highlighted model |
 | `r` | Restart the highlighted model |
-| `k` | Force kill the highlighted model's process |
+| `k` | Stop the highlighted model immediately (without draining in-flight requests) |
 | `P` | Toggle pi-agent visibility (`expose` / `hide`) |
-| `d` | Remove entry from the registry (model must be stopped) |
+| `d` | Delete model files from disk and remove from registry (must be stopped; prompts for confirmation) |
 | `D` | Open the Downloads modal |
 | `s` | Rescan models in HF cache and `~/.models` |
 | `p` | Open the Pull modal to download a new model |
+| `S` | Open the Hugging Face Search browser |
 | `e` | Open the Formula Editor for the highlighted model |
 | `t` | Open the Telemetry modal for historical performance metrics |
 | `/` | Filter the model list by text search |
@@ -72,11 +73,12 @@ The Formula Editor allows live tuning of runtime launch flags:
   - *Sampling Mode*: Switch between deterministic, instruct, or thinking profiles.
   - *Reasoning Effort*: Adjust thinking effort (`xhigh`, `medium`, `low`).
 - **Quick Shortcuts**:
-  - `1-7`: Instantly apply built-in formulas (`balanced`, `fast`, `long-context`, `q8-kv`, `thinking`, `instruct`, `mtp`).
+  - `1-9`: Instantly apply one of the first 9 formulas (`balanced`, `fast`, `long-context`, `q8-kv`, `thinking`, `instruct`, `mtp`, `ssd-offload`, plus user formulas).
   - `s`: Save current tuning as a reusable custom formula in `~/.athanor/formulas.json`.
   - `y`: Copy the resolved command-line string to your system clipboard.
   - `u`: Unset a selected field.
-  - `c`: Clear all formula overrides (resets to defaults).
+  - `c`: Clear all formula overrides (press twice within 3s to confirm).
+  - `d`: Delete a custom formula from your library (press twice to confirm).
   - `v`: Toggle MLX flavor (`lm` vs `vlm`).
   - `Esc`: Close the editor.
 
@@ -94,6 +96,16 @@ Displays performance metrics for the selected model:
 - Total requests and lifetime prompt / generation tokens.
 - Average time-to-first-token (TTFT) and throughput (tok/s).
 - Prompt evaluation speed and peak memory consumption (RSS).
+
+### 4. Hugging Face Search Browser (`S`)
+
+Browse and pull MLX and GGUF models from Hugging Face without leaving the TUI:
+- `↑` / `↓`: Navigate search results.
+- `⏎` (Enter): Open model details (shows memory fit estimate, recommended context, and selectable GGUF quants); press `⏎` again to pull.
+- `p`: Pull the highlighted model directly.
+- `/`: Edit the search query.
+- `f` / `s`: Cycle runtime filter (`mlx`, `gguf`, `any`) or sort order (`downloads`, `likes`, `trending`, `modified`, `size`, `fit`).
+- `Esc` / `q`: Return to the model list.
 
 ---
 
