@@ -116,7 +116,7 @@ function modelIdFor(entry: ModelEntry): string {
   return runtimeModelId(entry)
 }
 
-function contextWindowFor(entry: ModelEntry): number | undefined {
+export function contextWindowFor(entry: ModelEntry): number | undefined {
   const merged = mergedConfigFor(entry)
   const raw = entry.runtime === "mlx"
     ? (merged as MlxConfig).contextWindow
@@ -125,6 +125,28 @@ function contextWindowFor(entry: ModelEntry): number | undefined {
   // "load from model" rather than a literal zero-token context window, so
   // omit the field when athanor does not have a concrete positive value.
   return Number.isFinite(raw) && raw > 0 ? raw : undefined
+}
+
+export function maxTokensFor(entry: ModelEntry): number | undefined {
+  const contextWindow = contextWindowFor(entry)
+  if (!contextWindow) return undefined
+
+  const explicitMlxMaxTokens = entry.runtime === "mlx"
+    ? (entry.formula?.runtime === "mlx" ? entry.formula.mlx.maxTokens : undefined)
+      ?? (entry.preset?.runtime === "mlx" ? entry.preset.mlx.maxTokens : undefined)
+    : undefined
+  if (typeof explicitMlxMaxTokens === "number" && Number.isFinite(explicitMlxMaxTokens) && explicitMlxMaxTokens > 0) {
+    return Math.min(explicitMlxMaxTokens, contextWindow)
+  }
+
+  const derived = Math.min(65536, Math.floor(contextWindow / 4))
+  return Math.min(contextWindow, Math.max(1024, derived))
+}
+
+export function reasoningFor(entry: ModelEntry): boolean | undefined {
+  return (entry.reasoningEffort || entry.capabilities?.includes("reasoning_effort"))
+    ? true
+    : undefined
 }
 
 function compatForRuntime(runtime: RuntimeType, hasReasoningSupport: boolean = false): Record<string, boolean> {
@@ -144,6 +166,20 @@ function inputForEntry(entry: ModelEntry): Array<"text" | "image"> {
   return ["text"]
 }
 
+function piModelFor(entry: ModelEntry): PiModelConfig {
+  const reasoning = reasoningFor(entry)
+  const contextWindow = contextWindowFor(entry)
+  const maxTokens = maxTokensFor(entry)
+  return {
+    id: modelIdFor(entry),
+    name: piDisplayNameFor(entry),
+    ...(reasoning ? { reasoning } : {}),
+    input: inputForEntry(entry),
+    contextWindow,
+    ...(maxTokens !== undefined ? { maxTokens } : {})
+  }
+}
+
 function providerFor(entry: ModelEntry, instance?: ActiveInstance): PiProviderConfig {
   return {
     baseUrl: baseUrlFor(entry.port),
@@ -152,12 +188,7 @@ function providerFor(entry: ModelEntry, instance?: ActiveInstance): PiProviderCo
     // pi requires the field to be present.
     apiKey: "athanor",
     compat: compatForRuntime(entry.runtime, Boolean(entry.reasoningEffort)),
-    models: [{
-      id: modelIdFor(entry),
-      name: piDisplayNameFor(entry),
-      input: inputForEntry(entry),
-      contextWindow: contextWindowFor(entry)
-    }],
+    models: [piModelFor(entry)],
     // Informational fields. pi ignores unknown keys; we round-trip
     // them so users can see what athanor wrote.
     athanorId: entry.id,
@@ -189,12 +220,7 @@ function runtimeRouterProviderFor(
     api: "openai-completions",
     apiKey: "athanor",
     compat: compatForRuntime(runtime, entries.some(e => Boolean(e.reasoningEffort))),
-    models: entries.map(e => ({
-      id: modelIdFor(e),
-      name: piDisplayNameFor(e),
-      input: inputForEntry(e),
-      contextWindow: contextWindowFor(e)
-    })),
+    models: entries.map(piModelFor),
     athanorRouter: true,
     athanorRuntime: runtime
   }

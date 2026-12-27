@@ -90,6 +90,8 @@ describe("cmdSnippet", () => {
     cmdSnippet("llama-vision")
     const llamaOut = vi.mocked(console.log).mock.calls.map(args => args[0] as string).join("\n")
     expect(llamaOut).toContain(`"input": [\n            "text",\n            "image"\n          ]`)
+    expect(llamaOut).toContain(`"reasoning": true`)
+    expect(llamaOut).toContain(`"maxTokens": 16384`)
     expect(llamaOut).toContain(`"supportsReasoningEffort": true`)
     expect(llamaOut).not.toContain(`"supportsDeveloperRole"`)
   })

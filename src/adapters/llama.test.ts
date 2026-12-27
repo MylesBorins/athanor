@@ -237,6 +237,21 @@ describe("LlamaAdapter", () => {
     expect(args).not.toContain("--reasoning-effort")
   })
 
+  it("emits --jinja for reasoning-capable models even without a formula reasoningEffort override", () => {
+    const entry = llamaEntry({
+      path: "/models/Qwen4.gguf",
+      reasoningEffort: {
+        enum: ["xhigh", "high", "low", "off"],
+        templateDefault: "high",
+        athanorDefault: "high"
+      }
+    })
+    const { args } = adapter.buildCommand(entry, llama)
+    expect(args).toContain("--jinja")
+    expect(args).not.toContain("--reasoning-effort")
+    expect(args).not.toContain("--reasoning")
+  })
+
   it("does not emit Engram offload flags when engramOffload is disabled", () => {
     const entry = llamaEntry({
       path: "/models/Qwen4.gguf",
