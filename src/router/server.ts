@@ -319,6 +319,40 @@ function extractFlags(parsed: Record<string, unknown>): Record<string, unknown> 
   return flags
 }
 
+const REASONING_EFFORT_RANK: Record<string, number> = {
+  off: 0,
+  none: 0,
+  minimal: 1.5,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 5
+}
+
+export function resolveReasoningEffort(requested: string, supported: string[]): string | undefined {
+  if (supported.includes(requested)) return requested
+  const normalized = requested.trim().toLowerCase()
+  if (supported.includes(normalized)) return normalized
+  const targetRank = REASONING_EFFORT_RANK[normalized]
+  if (targetRank === undefined) return undefined
+
+  let best: string | undefined
+  let bestDist = Infinity
+  let bestRank = Infinity
+  for (const candidate of supported) {
+    const rank = REASONING_EFFORT_RANK[candidate.trim().toLowerCase()]
+    if (rank === undefined) continue
+    const dist = Math.abs(rank - targetRank)
+    if (dist < bestDist || (dist === bestDist && rank < bestRank)) {
+      best = candidate
+      bestDist = dist
+      bestRank = rank
+    }
+  }
+  return best
+}
+
 async function proxy(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -358,13 +392,17 @@ async function proxy(
   if (clientEffort !== undefined) {
     const effortStr = String(clientEffort)
     if (entry.reasoningEffort && entry.reasoningEffort.enum && entry.reasoningEffort.enum.length > 0) {
-      if (!entry.reasoningEffort.enum.includes(effortStr)) {
+      const resolved = resolveReasoningEffort(effortStr, entry.reasoningEffort.enum)
+      if (!resolved) {
         routerLog(`[router] ${req.method} ${req.url ?? ""} invalid reasoning_effort '${effortStr}' for ${entry.slug}`)
         return sendJson(res, 400, {
           error: `invalid reasoning_effort "${effortStr}" for ${entry.slug}. Supported values: ${entry.reasoningEffort.enum.join(", ")}`
         })
       }
-      parsedRecord.reasoning_effort = effortStr
+      if (resolved !== effortStr) {
+        routerLog(`[router] ${req.method} ${req.url ?? ""} mapped reasoning_effort '${effortStr}' -> '${resolved}' for ${entry.slug}`)
+      }
+      parsedRecord.reasoning_effort = resolved
       delete parsedRecord.reasoningEffort
       bodyModified = true
     } else if (!entry.reasoningEffort) {

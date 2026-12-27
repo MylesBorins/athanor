@@ -100,10 +100,12 @@ export class LlamaAdapter implements RuntimeAdapter {
       args.push("--mmproj", effectiveMmproj)
     }
 
-    if (merged.reasoningEffort !== undefined) {
+    if (merged.reasoningEffort !== undefined || entry.reasoningEffort !== undefined) {
       if (!args.includes("--jinja")) {
         args.push("--jinja")
       }
+    }
+    if (merged.reasoningEffort !== undefined) {
       if (merged.reasoningEffort === "off") {
         args.push("--reasoning", "off")
       } else {

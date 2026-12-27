@@ -11,6 +11,7 @@ import { resolveMmprojPath } from "../adapters/llama.js"
 import { style } from "./style.js"
 import { head, dim } from "./shared.js"
 import { loadConfig } from "../config/index.js"
+import { maxTokensFor, reasoningFor } from "../sync/pi.js"
 import type { LlamaConfig, MlxConfig } from "../types/index.js"
 
 export function cmdSnippet(idOrSlug: string): void {
@@ -96,6 +97,9 @@ print()`)
     (runtime === "llama.cpp" && Boolean(resolveMmprojPath(entry, merged as LlamaConfig)))
   const input: Array<"text" | "image"> = hasImageInput ? ["text", "image"] : ["text"]
 
+  const reasoning = reasoningFor(entry)
+  const maxTokens = maxTokensFor(entry)
+
   const piConfig = {
     providers: {
       [`custom-${slug}`]: {
@@ -107,8 +111,10 @@ print()`)
           {
             id: modelId,
             name: `[${runtime === "mlx" && entry.mlxFlavor === "vlm" ? "mlx-vlm" : runtime}] ${slug}`,
+            ...(reasoning ? { reasoning } : {}),
             input,
-            contextWindow: contextWindow
+            contextWindow: contextWindow,
+            ...(maxTokens !== undefined ? { maxTokens } : {})
           }
         ]
       }

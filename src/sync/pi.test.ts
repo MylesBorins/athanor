@@ -583,4 +583,76 @@ describe("pi sync", () => {
     expect(models.find(m => m.id.includes("Qwen4-35B-A3B"))?.input).toEqual(["text", "image"])
     expect(models.find(m => m.id.includes("Qwen4-no-vision"))?.input).toEqual(["text"])
   })
+
+  it("emits reasoning: true for reasoning-capable models and scales maxTokens from effective contextWindow", async () => {
+    vi.doMock("../config/index.js", async () => {
+      const real: any = await vi.importActual("../config/index.js")
+      return {
+        ...real,
+        loadConfig: () => ({
+          ...real.DEFAULT_CONFIG,
+          router: { enabled: true, host: "127.0.0.1", port: 40879 }
+        })
+      }
+    })
+    vi.doMock("../registry/index.js", () => ({
+      listModels: () => [
+        {
+          id: "unsloth/Qwen4-35B-A3B-GGUF:qwen4.gguf",
+          slug: "qwen4",
+          path: "/m/qwen4.gguf",
+          runtime: "llama.cpp",
+          source: { type: "hf", repo: "unsloth/Qwen4-35B-A3B-GGUF", file: "qwen4.gguf" },
+          port: 8082,
+          publish: true,
+          addedAt: 0,
+          capabilities: ["reasoning_effort"],
+          reasoningEffort: {
+            enum: ["xhigh", "high", "low", "off"],
+            templateDefault: "high",
+            athanorDefault: "high"
+          },
+          formula: { runtime: "llama.cpp", llama: { ctxSize: 131072 } }
+        },
+        {
+          id: "plain.gguf",
+          slug: "plain",
+          path: "/m/plain.gguf",
+          runtime: "llama.cpp",
+          source: { type: "local" },
+          port: 8083,
+          publish: true,
+          addedAt: 0
+        },
+        {
+          id: "mlx-community/ExplicitMax",
+          slug: "explicit-max",
+          path: "/cache/explicit",
+          runtime: "mlx",
+          source: { type: "hf", repo: "mlx-community/ExplicitMax" },
+          port: 8084,
+          publish: true,
+          addedAt: 0,
+          formula: { runtime: "mlx", mlx: { contextWindow: 131072, maxTokens: 24576 } }
+        }
+      ]
+    }))
+    const { syncPi, ATHANOR_LLAMA_PROVIDER, ATHANOR_MLX_PROVIDER } = await import("./pi.js")
+    syncPi({ instances: [] })
+    const written = JSON.parse(fs.readFileSync(PI_MODELS, "utf8"))
+
+    const llamaModels = written.providers[ATHANOR_LLAMA_PROVIDER].models as Array<Record<string, unknown>>
+    const qwen4 = llamaModels.find(m => String(m.id).includes("Qwen4"))
+    expect(qwen4?.reasoning).toBe(true)
+    expect(qwen4?.contextWindow).toBe(131072)
+    expect(qwen4?.maxTokens).toBe(32768)
+
+    const plain = llamaModels.find(m => m.id === "plain")
+    expect(plain?.reasoning).toBeUndefined()
+    expect(plain?.contextWindow).toBe(65536)
+    expect(plain?.maxTokens).toBe(16384)
+
+    const mlxModels = written.providers[ATHANOR_MLX_PROVIDER].models as Array<Record<string, unknown>>
+    expect(mlxModels[0]?.maxTokens).toBe(24576)
+  })
 })

@@ -315,8 +315,24 @@ describe("startRouter", () => {
     await new Promise<void>(resListen => server!.once("listening", resListen))
     const address = server!.address() as AddressInfo
 
-    // 1. Invalid reasoning_effort on Qwen3.8 should return 400 Bad Request
+    // 1. Unknown/garbage reasoning_effort on Qwen3.8 should return 400 Bad Request
     const resInvalid = await fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qwen3.8",
+        messages: [{ role: "user", content: "hi" }],
+        reasoning_effort: "turbo"
+      })
+    })
+    expect(resInvalid.status).toBe(400)
+    const errBody = await resInvalid.json() as { error: string }
+    expect(errBody.error).toMatch(/invalid reasoning_effort "turbo"/)
+
+    // 1b. Known standard reasoning_effort ("high") not in Qwen3.8 enum ["xhigh", "medium", "low"]
+    //     maps cleanly to the nearest supported level ("medium" on tie, preferring lower rank)
+    lastUpstreamBody = null
+    const resMapped = await fetch(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -325,9 +341,8 @@ describe("startRouter", () => {
         reasoning_effort: "high"
       })
     })
-    expect(resInvalid.status).toBe(400)
-    const errBody = await resInvalid.json() as { error: string }
-    expect(errBody.error).toMatch(/invalid reasoning_effort "high"/)
+    expect(resMapped.status).toBe(200)
+    expect(lastUpstreamBody?.reasoning_effort).toBe("medium")
 
     // 2. Omitted reasoning_effort on Qwen3.8 should have formula default injected
     lastUpstreamBody = null
@@ -372,6 +387,20 @@ describe("startRouter", () => {
 
     await stopRouter()
     await upstream.close()
+  })
+
+  it("maps standard reasoning_effort levels to nearest supported model enum value", async () => {
+    const { resolveReasoningEffort } = await import("./server.js")
+    const qwen4 = ["xhigh", "high", "low", "off"]
+    expect(resolveReasoningEffort("off", qwen4)).toBe("off")
+    expect(resolveReasoningEffort("none", qwen4)).toBe("off")
+    expect(resolveReasoningEffort("minimal", qwen4)).toBe("low")
+    expect(resolveReasoningEffort("low", qwen4)).toBe("low")
+    expect(resolveReasoningEffort("medium", qwen4)).toBe("low")
+    expect(resolveReasoningEffort("high", qwen4)).toBe("high")
+    expect(resolveReasoningEffort("xhigh", qwen4)).toBe("xhigh")
+    expect(resolveReasoningEffort("max", qwen4)).toBe("xhigh")
+    expect(resolveReasoningEffort("invalid-level", qwen4)).toBeUndefined()
   })
 
   it("handles /health and unknown 404 routes correctly", async () => {
