@@ -1,7 +1,7 @@
 import { listModels, getModel } from "../registry/index.js"
 import { sortModelsByRecentUse } from "../registry/sort.js"
 import { supervisor } from "../supervisor/index.js"
-import { scanModelsAndReport, deleteModelFromDisk, restartModel, setFlavor, setPublished, startModel, stopModel, syncPiNow } from "../app/models.js"
+import { scanModelsAndReport, deleteModelFromDisk, readModelLogTail, restartModel, setFlavor, setPublished, startModel, stopModel, syncPiNow } from "../app/models.js"
 import { SUGGESTIONS } from "../pull/suggestions.js"
 import { tailLog } from "../supervisor/logs.js"
 import { parseCompletionStats, sampleProcessStats, getLiveRouterStats } from "../supervisor/metrics.js"
@@ -168,16 +168,12 @@ export async function cmdRestart(idOrSlug: string, opts?: { yes?: boolean }): Pr
 
 export async function cmdLogs(idOrSlug: string, n = 200): Promise<void> {
   await supervisor.ready()
-  const inst = supervisor.list().find(i => i.id === idOrSlug || i.slug === idOrSlug)
-  if (!inst) {
-    const entry = getModel(idOrSlug)
-    if (!entry) throw new Error(`unknown model: ${idOrSlug}`)
+  const { running, lines } = readModelLogTail(idOrSlug, n)
+  if (!running) {
     warn("no running instance; no log available")
     return
   }
-  const text = tailLog(inst.logFile, Math.max(1024, n * 120))
-  const lines = text.split("\n")
-  console.log(lines.slice(-n).join("\n"))
+  console.log(lines.join("\n"))
 }
 
 export function cmdExpose(idOrSlug: string, expose: boolean): void {

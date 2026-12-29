@@ -19,6 +19,7 @@ import { decide } from "../supervisor/policies.js"
 import { syncPi } from "../sync/pi.js"
 import { ensureIngress, reconcileIngressForCurrentState, stopIngressIfIdle } from "../router/lifecycle.js"
 import { stopRouter } from "../router/server.js"
+import { tailLog } from "../supervisor/logs.js"
 import { detectMachineProfile } from "../machine/profile.js"
 import { buildStartPreflight, type StartPreflight } from "./preflight.js"
 
@@ -124,10 +125,35 @@ export function setPublished(idOrSlug: string, publish: boolean): ModelEntry {
 }
 
 export function setFlavor(idOrSlug: string, mlxFlavor: ModelEntry["mlxFlavor"]): ModelEntry {
+  const existing = getModel(idOrSlug)
+  if (!existing) throw new Error(`unknown model: ${idOrSlug}`)
+  if (existing.runtime !== "mlx") {
+    throw new Error(`flavor only applies to mlx entries (${existing.slug} is ${existing.runtime})`)
+  }
   const entry = setModelFlavor(idOrSlug, mlxFlavor)
   if (!entry) throw new Error(`unknown model: ${idOrSlug}`)
   syncPi({ instances: supervisor.list() })
   return entry
+}
+
+export interface ModelLogTail {
+  running: boolean
+  lines: string[]
+}
+
+// Shared by `athanor logs` and the MCP `model_logs` tool: tail the
+// supervisor log for a model's running instance, returning the last
+// `maxLines` lines (byte-bounded read, then line slice).
+export function readModelLogTail(idOrSlug: string, maxLines = 200): ModelLogTail {
+  const entry = getModel(idOrSlug)
+  if (!entry) throw new Error(`unknown model: ${idOrSlug}`)
+  const inst = supervisor.list().find(i => i.id === entry.id || i.slug === entry.slug)
+  if (!inst) return { running: false, lines: [] }
+  const text = tailLog(inst.logFile, Math.max(1024, maxLines * 120))
+  const lines = text.split("\n")
+  // Files typically end with a newline; drop the trailing empty artifact.
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
+  return { running: true, lines: lines.slice(-maxLines) }
 }
 
 export function setFormula(idOrSlug: string, formula: ModelEntry["formula"]): ModelEntry {

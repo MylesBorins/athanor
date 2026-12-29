@@ -14,7 +14,7 @@ function shouldManageIngress(): boolean {
   return loadConfig().router.enabled
 }
 
-async function routerHealthy(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
+export async function routerHealthy(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
   try {
     const res = await fetch(`http://${host}:${port}/health`, {
       signal: AbortSignal.timeout(Math.max(1, timeoutMs))

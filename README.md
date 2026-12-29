@@ -99,6 +99,7 @@ athanor hide     <id|slug>       remove model from pi-agent catalog
 athanor rm       <id|slug> [-y]  delete model files from disk and remove from registry (must be stopped)
 athanor sync                     manually rewrite pi-agent catalog
 athanor router   [--host H] [--port P] [--verbose] run the ingress server in the foreground
+athanor mcp                      run as an MCP stdio server (for MCP-capable clients)
 athanor config                   print resolved configuration and file paths
 athanor doctor   [--check-updates] verify required binaries and check for updates
 athanor telemetry [ls|<slug>|compare|clear] view historical generation throughput and metrics
@@ -128,6 +129,37 @@ athanor telemetry [ls|<slug>|compare|clear] view historical generation throughpu
 | `tab` | Toggle full-screen log viewer mode |
 | `PgUp` / `PgDn` / `g` / `G` | Page up/down, jump to top/tail (in full-screen log viewer) |
 | `q` | Quit TUI (running models remain active in background) |
+
+---
+
+## MCP Server
+
+`athanor mcp` runs athanor as a [Model Context Protocol](https://modelcontextprotocol.io) stdio server, so MCP-capable clients (Claude Code, pi-agent, PyAgent, …) can manage your local models through structured tool calls instead of shelling out to the CLI. The server is spawned by the client and exits when the client closes the connection — there is no daemon and no network listener.
+
+Register it in your client's MCP config:
+
+```json
+{
+  "mcpServers": {
+    "athanor": {
+      "command": "athanor",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server exposes 17 tools covering the full management surface:
+
+| Area | Tools |
+|---|---|
+| Discovery | `models_list`, `model_get`, `status`, `config_get`, `scan` |
+| Lifecycle | `model_start`, `model_stop`, `model_restart` |
+| Catalog | `model_set_publish`, `sync_pi` |
+| Formulas | `formula_set`, `formula_unset`, `formula_clear`, `formula_apply`, `formulas_list` |
+| Runtime | `flavor_set`, `model_logs` |
+
+`model_start` and `model_restart` default to `force: false`: if memory preflight passes, the model starts immediately (evicting other running models under the default `single-active` policy); if memory preflight warns, nothing starts and the tool returns `warned: true` with preflight details so the client can review and retry with `force: true`. All mutations go through the same app-layer helpers as the CLI and TUI, so registry invariants (atomic writes, stable ports, pi-sync preservation) hold unchanged.
 
 ---
 
