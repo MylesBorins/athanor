@@ -161,6 +161,20 @@ POST /deactivate { "id": "..." } Stops a model
 
 ---
 
+## MCP Server (stdio)
+
+`athanor mcp` exposes the management surface as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, for MCP-capable clients (Claude Code, pi-agent, PyAgent). It follows the same zero-daemon rule as everything else: the client spawns the process, the server serves for the lifetime of that connection, and it exits when stdin closes. No listener, no port, no persisted state of its own.
+
+Implementation lives in `src/mcp/`: `server.ts` builds the `McpServer` (protocol `2025-11-25`) and wires the stdio transport; `tools.ts` registers the 17 tools (`models_list`, `model_get`, `status`, `config_get`, `scan`, `model_start`, `model_stop`, `model_restart`, `model_set_publish`, `formula_set`, `formula_unset`, `formula_clear`, `formula_apply`, `formulas_list`, `flavor_set`, `model_logs`, `sync_pi`). Every handler goes through the same app-layer helpers as the CLI and TUI (`src/app/models.ts`, `src/presets/edit.ts`, `src/registry/`), so the registry invariants — atomic writes, stable ports, non-destructive scans, pi-sync preservation — apply unchanged. stdout is reserved for JSON-RPC; diagnostics go to stderr. Domain errors and unexpected exceptions are returned as `isError: true` tool results rather than protocol errors.
+
+Security notes:
+
+- The server has no authentication and no network surface; it inherits the trust level of the CLI. Only expose it to MCP clients you would happily run `athanor` commands for.
+- `model_start` / `model_restart` default to `force: false` (`confirm: false`): if memory preflight warns, nothing starts and the tool returns `warned: true` plus preflight details, requiring an explicit retry with `force: true` to proceed. When a model fits without memory warnings, it starts immediately (and may stop another running model under the default `single-active` policy).
+- `scan` refreshes discovery facts only; formulas, aliases, tags, ports, and publish flags survive (invariant #9).
+
+---
+
 ## Configuration Reference (`~/.athanor/config.json`)
 
 ```json

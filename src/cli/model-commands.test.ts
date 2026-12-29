@@ -18,6 +18,7 @@ import type { ModelEntry, ActiveInstance } from "../types/index.js"
 vi.mock("../app/models.js", () => ({
   scanModelsAndReport: vi.fn(),
   deleteModelFromDisk: vi.fn(),
+  readModelLogTail: vi.fn(),
   restartModel: vi.fn(),
   setFlavor: vi.fn(),
   setPublished: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock("readline/promises", () => ({
 import {
   scanModelsAndReport,
   deleteModelFromDisk,
+  readModelLogTail,
   restartModel,
   setFlavor,
   setPublished,
@@ -371,8 +373,7 @@ describe("model-commands", () => {
 
   describe("cmdLogs", () => {
     it("prints last N lines from running model's log file", async () => {
-      vi.mocked(supervisor.list).mockReturnValueOnce([makeInstance()])
-      vi.mocked(tailLog).mockReturnValueOnce("line 1\nline 2\nline 3")
+      vi.mocked(readModelLogTail).mockReturnValueOnce({ running: true, lines: ["line 2", "line 3"] })
 
       await cmdLogs("qwen2-5-7b", 2)
       const output = logCalls.join("\n")
@@ -381,8 +382,7 @@ describe("model-commands", () => {
     })
 
     it("warns when model is registered but not currently running", async () => {
-      vi.mocked(supervisor.list).mockReturnValueOnce([])
-      vi.mocked(getModel).mockReturnValueOnce(makeModel())
+      vi.mocked(readModelLogTail).mockReturnValueOnce({ running: false, lines: [] })
 
       await cmdLogs("qwen2-5-7b")
       const output = logCalls.join("\n")
@@ -390,8 +390,9 @@ describe("model-commands", () => {
     })
 
     it("throws on unknown model", async () => {
-      vi.mocked(supervisor.list).mockReturnValueOnce([])
-      vi.mocked(getModel).mockReturnValueOnce(undefined)
+      vi.mocked(readModelLogTail).mockImplementationOnce(() => {
+        throw new Error("unknown model: nonexistent")
+      })
 
       await expect(cmdLogs("nonexistent")).rejects.toThrow("unknown model: nonexistent")
     })

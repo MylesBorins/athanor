@@ -43,7 +43,8 @@ describe("runCli dispatcher", () => {
       cmdStatus: vi.fn(),
       cmdStop: vi.fn(),
       cmdSync: vi.fn(),
-      cmdTelemetry: vi.fn()
+      cmdTelemetry: vi.fn(),
+      runMcpServer: vi.fn()
     }
 
     vi.doMock("./model-commands.js", () => ({
@@ -85,6 +86,9 @@ describe("runCli dispatcher", () => {
     vi.doMock("./telemetry-commands.js", () => ({
       cmdTelemetry: mockCommands.cmdTelemetry
     }))
+    vi.doMock("../mcp/server.js", () => ({
+      runMcpServer: mockCommands.runMcpServer
+    }))
   })
 
   afterEach(() => {
@@ -96,6 +100,7 @@ describe("runCli dispatcher", () => {
     vi.doUnmock("./pull-commands.js")
     vi.doUnmock("./snippet-commands.js")
     vi.doUnmock("./telemetry-commands.js")
+    vi.doUnmock("../mcp/server.js")
   })
 
   async function getRunner() {
@@ -106,6 +111,12 @@ describe("runCli dispatcher", () => {
   it("returns false when invoked with no arguments (TUI mode)", async () => {
     const runCli = await getRunner()
     expect(await runCli([])).toBe(false)
+  })
+
+  it("routes mcp to the stdio server runner", async () => {
+    const runCli = await getRunner()
+    expect(await runCli(["mcp"])).toBe(true)
+    expect(mockCommands.runMcpServer).toHaveBeenCalled()
   })
 
   it("routes scan, ls, and status commands", async () => {

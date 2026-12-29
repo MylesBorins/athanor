@@ -785,7 +785,7 @@ describe("app model service", () => {
   it("setFlavor updates flavor and syncs pi", async () => {
     const setModelFlavor = vi.fn((_id: string, flavor: any) => ({ ...entry(), mlxFlavor: flavor }))
     const syncPi = vi.fn()
-    vi.doMock("../registry/index.js", () => ({ setModelFlavor }))
+    vi.doMock("../registry/index.js", () => ({ getModel: () => entry(), setModelFlavor }))
     vi.doMock("../supervisor/index.js", () => ({ supervisor: { list: () => [] } }))
     vi.doMock("../sync/pi.js", () => ({ syncPi }))
 
@@ -797,9 +797,18 @@ describe("app model service", () => {
   })
 
   it("setFlavor throws when model is unknown", async () => {
-    vi.doMock("../registry/index.js", () => ({ setModelFlavor: () => null }))
+    vi.doMock("../registry/index.js", () => ({ getModel: () => null, setModelFlavor: () => null }))
     const { setFlavor } = await import("./models.js")
     expect(() => setFlavor("missing", "lm")).toThrow("unknown model: missing")
+  })
+
+  it("setFlavor throws for non-mlx entries", async () => {
+    vi.doMock("../registry/index.js", () => ({
+      getModel: () => ({ ...entry(), runtime: "llama.cpp" as const }),
+      setModelFlavor: () => null
+    }))
+    const { setFlavor } = await import("./models.js")
+    expect(() => setFlavor("a", "vlm")).toThrow("flavor only applies to mlx entries")
   })
 
   it("setFormula throws when model is unknown", async () => {

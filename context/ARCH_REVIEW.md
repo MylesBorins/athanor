@@ -23,8 +23,9 @@ The review targeted orchestration sprawl (CLI/TUI god modules, scattered `syncPi
 - **Comprehensive test suite** — full integration test suites (pi-sync, CLI flows, pipeline, detached supervisor, router telemetry), complete TUI coverage (`PresetEditor`, `SearchBrowser`, `PullModal`, `ModelList`, and hooks `useAppInput`, `useDownloads`, `useModelActions`, `useAppData`, `useMouseWheel`), and supervisor policy & eviction suites.
 - **Recommendation calibration** — GQA attention scaling (4:1–8:1), GGUF v2/v3 binary header parser, MLX attention/KV head extraction, parameter count unit normalization, and tiered Apple Silicon OS headroom reservations (see `plans/done/recommendation-calibration.md`).
 - **Qwen 4 & split-GGUF / Engram support** — split GGUF shard grouping & `--mmproj` pulls, `llama.cpp` Engram/PLE lazy mmap offloading + vision flags, MLX `--chat-template-args` reasoning effort & nested `text_config`/`chat_template.jinja` detection, quantized MLX size calibration, and Engram-aware memory fit estimation (see `plans/done/qwen4-support.md`).
+- **MCP stdio server** — `src/mcp/` exposes 17 management tools (discovery, lifecycle, catalog, formulas, flavor, logs, pi sync) over the official TypeScript SDK; `athanor mcp` is spawned by the client and exits with it (zero daemon), `model_start`/`model_restart` gate on memory preflight warnings unless `force: true`, and all handlers reuse the app-layer helpers so registry invariants hold unchanged (see `plans/done/mcp-server.md`).
 
-Test suite as of 2026-09-14: 64 test files, 759 tests, running under Vitest v5, TypeScript 7, and oxlint with >85% overall branch coverage and >93% statement coverage.
+Test suite as of 2026-12-29: 70 test files, 940 tests, running under Vitest v5, TypeScript 7, and oxlint with >85% overall branch coverage and >93% statement coverage.
 
 ## Remaining backlog
 

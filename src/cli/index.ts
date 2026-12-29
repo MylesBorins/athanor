@@ -31,11 +31,13 @@ import {
 import { cmdPull } from "./pull-commands.js"
 import { cmdSnippet } from "./snippet-commands.js"
 import { cmdTelemetry } from "./telemetry-commands.js"
+import { runMcpServer } from "../mcp/server.js"
 import type { SearchFilter, SearchSort } from "../search/hf.js"
 import { style } from "./style.js"
 
 function usage(): void {
   const rows: Array<[string, string, string]> = [
+    ["mcp",        "",                               "run as an MCP stdio server (for MCP-capable clients)"],
     ["scan",       "",                               "re-scan model dirs and update registry"],
     ["ls",         "",                               "list registry"],
     ["status",     "",                               "list running instances"],
@@ -120,6 +122,7 @@ export async function runCli(argv: string[]): Promise<boolean> {
   switch (cmd) {
     case undefined:
       return false
+    case "mcp":         await runMcpServer(); return true
     case "scan":        await cmdScan(); return true
     case "ls":          await cmdList(); return true
     case "status":      await cmdStatus(); return true

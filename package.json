@@ -40,8 +40,10 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "ink": "^8.0.0",
-    "react": "^19.3.0"
+    "react": "^19.3.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",

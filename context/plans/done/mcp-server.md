@@ -1,7 +1,7 @@
 # Plan: mcp-server
 
 ## Status
-Proposed
+Done
 
 ## Summary
 
